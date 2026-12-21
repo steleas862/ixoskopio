@@ -13,6 +13,9 @@ export type Pose = {
   rx: number; ry: number; rz: number;
   ux: number; uy: number; uz: number;
   fx: number; fy: number; fz: number;
+  /** Where the phone is, metres, same room frame (ARKit only; `placed` says whether it is known). */
+  px: number; py: number; pz: number;
+  placed: boolean;
   /** False until the motion sensors have answered. */
   poseValid: boolean;
 };
@@ -45,11 +48,18 @@ export type SpatialEvent = Pose & {
     /** Metres to the surface there, from the LiDAR. */
     distance?: number;
   }[];
-  /** Direction of the last instant in the microphones' own axes (front, left, up), for calibration. */
-  micX: number;
-  micY: number;
-  micZ: number;
-  micWeight: number;
+  /** The point of the room the sound comes from, once you have listened from a few places. */
+  spot?: {
+    x: number; y: number; z: number;
+    /** Uncertainty in metres: towards/away from the phone, and sideways. */
+    along: number;
+    side: number;
+    /** Places listened from and the largest distance between them, metres. */
+    places: number;
+    base: number;
+    /** From the phone, metres. */
+    distance: number;
+  };
   /** Level in the chosen band, dBFS. */
   level: number;
   /** 0…1: how much came straight from one place, not from echoes. */
@@ -84,20 +94,11 @@ export type StartResult = {
   recognition: boolean;
   /** Distance from the LiDAR scanner is available. */
   lidar: boolean;
+  /** ARKit runs: the phone's position in the room is known. */
+  ar: boolean;
   /** Field of view of the picture's long side, degrees, and its long/short ratio. */
   fov: number;
   aspect: number;
-};
-
-export type ArkitProbeResult = {
-  ok: boolean;
-  frames?: number;
-  framesWithAudio?: number;
-  tracked?: number;
-  depthFrames?: number;
-  buffers?: number;
-  channels?: number;
-  problems: string[];
 };
 
 export type StereoDirectionModuleEvents = {

@@ -46,73 +46,6 @@ export function roomToDevice(v: Vec, p: PoseVectors): Vec {
   return [c.right, c.up, -c.forward];
 }
 
-/** The 48 ways the microphones' axes can be swapped or flipped (24 plain, 24 mirrored). */
-export const AXIS_CHOICES: Mat3[] = (() => {
-  const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-  const out: Mat3[] = [];
-  for (const p of perms)
-    for (let k = 0; k < 8; k++) {
-      const m = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-      for (let row = 0; row < 3; row++) m[row * 3 + p[row]] = k & (1 << row) ? -1 : 1;
-      out.push(m);
-    }
-  return out;
-})();
-
-export type Pair = { mic: Vec; phone: Vec };
-
-const angle = (a: Vec, b: Vec) => Math.acos(Math.max(-1, Math.min(1, dot(a, b)))) / D;
-
-/**
- * Microphone axes → phone axes, from readings of one source whose direction is known.
- *
- * Only picks which axis is which. A free rotation was tried in simulated rooms and came out 9–28° wrong,
- * because echoes pull every reading the same way; the axes themselves are made square by the iPhone.
- * `error`: typical leftover error in degrees. `sure`: how much better than the second best choice (0 = tie).
- */
-export function solveAxes(pairs: Pair[]): { axes: Mat3; error: number; sure: number } {
-  // readings far off are echoes: they count for little
-  const score = (m: Mat3) => pairs.reduce((a, p) => a + 1 / (1 + (angle(apply(m, p.mic), p.phone) / 25) ** 2), 0) / pairs.length;
-  const ranked = AXIS_CHOICES.map((m) => ({ m, q: score(m) })).sort((a, b) => b.q - a.q);
-  const axes = ranked[0].m;
-  const errs = pairs.map((p) => angle(apply(axes, p.mic), p.phone)).sort((a, b) => a - b);
-  return { axes, error: errs[Math.floor(errs.length / 2)] ?? 180, sure: ranked[0].q - ranked[1].q };
-}
-
-/**
- * Calibration by aiming: point the crosshair at something that makes sound, press, then turn and tilt the phone
- * slowly while the sound plays. The source stays put in the room, so the gyroscope says where it should be heard.
- */
-export class AimCalibration {
-  private target: Vec;
-  private pairs: Pair[] = [];
-
-  constructor(aim: Vec) {
-    this.target = normalize(aim);
-  }
-
-  add(mic: Vec, weight: number, p: PoseVectors) {
-    if (weight <= 0 || len(mic) < 0.5) return;
-    this.pairs.push({ mic: normalize(mic), phone: roomToDevice(this.target, p) });
-  }
-
-  /** 0…1: enough readings, and turned far enough in different directions? */
-  get progress() {
-    const n = this.pairs.length;
-    if (!n) return 0;
-    const mean = [0, 1, 2].map((i) => this.pairs.reduce((a, p) => a + p.phone[i], 0) / n) as Vec;
-    const spread = 1 - dot(mean, mean); // 0 = never moved
-    // both turning and tilting: the smaller of the two spreads on the screen plane
-    const ex = this.pairs.reduce((a, p) => a + (p.phone[0] - mean[0]) ** 2, 0) / n;
-    const ey = this.pairs.reduce((a, p) => a + (p.phone[1] - mean[1]) ** 2, 0) / n;
-    return Math.min(1, n / 120, spread / 0.1, Math.min(ex, ey) / 0.03);
-  }
-
-  solve() {
-    return solveAxes(this.pairs);
-  }
-}
-
 export function deviceToRoom(d: Vec, p: PoseVectors): Vec {
   // device z points out of the screen = minus the camera direction
   return [
@@ -178,6 +111,44 @@ export function place(t: Vec, p: PoseVectors, f: number, cx: number, cy: number,
   };
 }
 
+/** The point in the room found by listening from several places. */
+export type Spot = { x: number; y: number; z: number; along: number; side: number; places: number; base: number; distance: number };
+
+/** Is the point good enough to follow? Needs a few places, not all from the same spot, and a small sideways error. */
+export const spotIsGood = (s: Spot | null | undefined): s is Spot =>
+  !!s && s.places >= 3 && s.base >= 0.5 && s.side < 0.4 * Math.max(0.5, s.distance);
+
+/** Which directions (seen from the phone) a source has been heard from, for teaching the app its microphones. */
+export class Coverage {
+  readonly points: Vec[] = Array.from({ length: 60 }, (_, i) => {
+    const z = 1 - (2 * (i + 0.5)) / 60, r = Math.sqrt(1 - z * z), a = Math.PI * (3 - Math.sqrt(5)) * i;
+    return [r * Math.cos(a), r * Math.sin(a), z] as Vec;
+  });
+  readonly heard = new Set<number>();
+  now = -1;
+
+  add(d: Vec) {
+    let best = -2;
+    this.points.forEach((p, i) => {
+      const c = dot(p, d);
+      if (c > best) {
+        best = c;
+        this.now = i;
+      }
+    });
+    this.heard.add(this.now);
+  }
+
+  get share() {
+    return this.heard.size / this.points.length;
+  }
+
+  /** Flat map of a point for drawing: x −1 (left) … 1 (right) around the phone, 0 = in front of the camera; y −1 (below) … 1 (above). */
+  static flat(p: Vec): [number, number] {
+    return [Math.atan2(p[0], -p[2]) / Math.PI, Math.asin(Math.max(-1, Math.min(1, p[1]))) / (Math.PI / 2)];
+  }
+}
+
 /** One sound source as the native side reports it. */
 export type Source = {
   x: number; y: number; z: number;
@@ -205,11 +176,4 @@ export function pickMain(list: Source[], currentId: number | null): Source | nul
 export function focalLength(longFovDeg: number, aspect: number, w: number, h: number) {
   const longSide = Math.max(h, w * aspect);
   return longSide / 2 / Math.tan((longFovDeg / 2) * D);
-}
-
-export const mapToString = (m: Mat3) => m.join(',');
-export function mapFromString(s: string | null): Mat3 | null {
-  if (!s) return null;
-  const m = s.split(',').map(Number);
-  return m.length === 9 && m.every((x) => Number.isFinite(x)) ? m : null;
 }

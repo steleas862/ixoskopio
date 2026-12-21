@@ -6,6 +6,8 @@
 //     before its echoes), dying tails count less (they are only echoes).
 //  4. Each spot votes on a map of the whole sphere, fixed in the room.
 //  5. The peaks of the map are the sources; they are followed over time with their uncertainty.
+//  6. When the phone's position is known too (ARKit), every place you listened from keeps its own
+//     sphere of votes. The point of the room that agrees with all of them is where the sound is.
 
 #include "IxCore.h"
 
@@ -21,9 +23,15 @@
 #define NEIGH 90
 #define PI_F 3.14159265358979f
 #define SLOTS (IX_MAX_SOURCES + 3)
+#define VIEWS 32          // places listened from
+#define VIEW_STEP 0.25f   // metres between them
+#define VOX 0.25f         // size of the cubes the room is searched with, metres
+#define VX 41             // 10 x 10 x 4 metres
+#define VZ 17
+#define OCT 48
 
 // Numbers chosen by trying them on simulated rooms (app/research/simulate.py).
-enum { T_CLEAN, T_POW, T_TAIL, T_KERNEL, T_KEEP, T_SHORT, T_SHORTMS, T_AVG, T_CLEANPOW, T_CENTRE, T_FREQ, T_COUNT };
+enum { T_CLEAN, T_POW, T_TAIL, T_KERNEL, T_KEEP, T_SHORT, T_SHORTMS, T_AVG, T_CLEANPOW, T_CENTRE, T_FREQ, T_FLOOR, T_SHARP, T_VKERNEL, T_COUNT };
 #ifdef IX_TUNING
 #define TUNE static float
 void ix_tune(int i, float v);
@@ -42,6 +50,9 @@ TUNE T[T_COUNT] = {
   4.0f,    // steadier directions count more: exponent
   0.77f,   // cosine of the radius around a peak used for its centre (40 degrees)
   1.0f,    // lower frequencies count more: (1 kHz / f) to this exponent
+  1.0f,    // 3D: how wrong one place may be (echoes) before it stops mattering
+  2.0f,    // 3D: how much to trust that places agree
+  14.0f,   // 3D: sharpness of a vote
 };
 #ifdef IX_TUNING
 void ix_tune(int i, float v) { T[i] = v; }
@@ -63,6 +74,16 @@ typedef struct {
   float iv[HALF][3], ew[HALF], ed[HALF];
   float trail[HALF], peak[HALF], open[HALF];
 } stage_t;
+
+/// What was heard from one place in the room.
+typedef struct {
+  int used;
+  float pos[3], n;       // mean position, readings behind it
+  float heard;           // seconds of clear sound heard here
+  float age;             // seconds since last listened from here
+  float map[GRID], dens[GRID];
+  int dirty;
+} view_t;
 
 struct ix_core {
   double fs, low, high;
@@ -90,6 +111,18 @@ struct ix_core {
 
   source_t src[SLOTS];
   int nextId;
+
+  // 3D
+  int havePos;
+  float at[3];
+  view_t view[VIEWS];
+  int cur;
+  float vw[GRID][NEIGH];
+  unsigned short oct[OCT][OCT];
+  float vox[VZ][VX][VX];
+  float spotT, conflict;
+  int spotOk, spotViews;
+  float spot[3], cov[3][3], base;
 };
 
 // ---------- FFT ----------
@@ -149,6 +182,23 @@ static void build_sphere(ix_core *c) {
     float z = 1 - 2 * (i + 0.5f) / GRID, r = sqrtf(1 - z * z), a = fmodf(ga * i, 2 * PI_F);
     c->g[i][0] = r * cosf(a); c->g[i][1] = r * sinf(a); c->g[i][2] = z;
   }
+  // a second table without trigonometry (octahedron), for the 3D search
+  for (int a = 0; a < OCT; a++)
+    for (int b = 0; b < OCT; b++) {
+      float x = 2 * (a + 0.5f) / OCT - 1, y = 2 * (b + 0.5f) / OCT - 1, z = 1 - fabsf(x) - fabsf(y);
+      if (z < 0) {
+        float t = (1 - fabsf(y)) * (x < 0 ? -1.f : 1.f);
+        y = (1 - fabsf(x)) * (y < 0 ? -1.f : 1.f);
+        x = t;
+      }
+      float l = sqrtf(x * x + y * y + z * z), best = -2;
+      int bi = 0;
+      for (int i = 0; i < GRID; i++) {
+        float d = (x * c->g[i][0] + y * c->g[i][1] + z * c->g[i][2]) / l;
+        if (d > best) { best = d; bi = i; }
+      }
+      c->oct[a][b] = (unsigned short)bi;
+    }
   for (int iz = 0; iz < LUT_Z; iz++)
     for (int ia = 0; ia < LUT_A; ia++) {
       float z = 2 * (iz + 0.5f) / LUT_Z - 1, r = sqrtf(1 - z * z);
@@ -172,11 +222,18 @@ static void build_sphere(ix_core *c) {
       while (p > 0 && bd[p - 1] < d) { bd[p] = bd[p - 1]; c->nb[i][p] = c->nb[i][p - 1]; p--; }
       bd[p] = d; c->nb[i][p] = (unsigned short)j;
     }
-    for (int p = 0; p < NEIGH; p++) c->nw[i][p] = expf(T[T_KERNEL] * (bd[p] - 1));
+    for (int p = 0; p < NEIGH; p++) { c->nw[i][p] = expf(T[T_KERNEL] * (bd[p] - 1)); c->vw[i][p] = expf(T[T_VKERNEL] * (bd[p] - 1)); }
   }
 }
 
 // ---------- set-up ----------
+
+static void forget_places(ix_core *c) {
+  memset(c->view, 0, sizeof c->view);
+  c->cur = -1;
+  c->spotOk = c->spotViews = 0;
+  c->spotT = c->conflict = c->base = 0;
+}
 
 static void set_stage(stage_t *g, int n, int hop, double fs, double low, double high) {
   memset(g, 0, sizeof *g);
@@ -208,6 +265,7 @@ void ix_reset(ix_core *c) {
   memset(c->src, 0, sizeof c->src);
   memset(c->fm, 0, sizeof c->fm);
   c->attack = c->steady = c->tonal = 0;
+  forget_places(c);
   c->blkT = c->blkE = c->blkMass = c->blkAll = 0;
   c->blkN = 0;
   c->blkMic[0] = c->blkMic[1] = c->blkMic[2] = 0;
@@ -218,7 +276,7 @@ ix_core *ix_create(double sampleRate) {
   ix_core *c = (ix_core *)calloc(1, sizeof(ix_core));
   if (!c) return NULL;
   c->fs = sampleRate;
-  c->low = 300; c->high = 6000;
+  c->low = 300; c->high = 1700;
   const float ax[9] = {0, -1, 0, 0, 0, 1, -1, 0, 0};
   memcpy(c->axes, ax, sizeof ax);
   c->nextId = 1;
@@ -239,6 +297,7 @@ void ix_set_axes(ix_core *c, const float *m9) {
   memcpy(c->axes, m9, 9 * sizeof(float));
   memset(c->map, 0, sizeof c->map);
   memset(c->src, 0, sizeof c->src);
+  forget_places(c);
 }
 
 static void mul(const float *m, const float *v, float *o) {
@@ -326,7 +385,9 @@ static void analyse(ix_core *c, stage_t *g, int isShort) {
       float d[3], r[3];
       mul(c->axes, mic, d);
       mul(c->pose, d, r);
-      c->map[lut_index(c, r)] += w;
+      int cell = lut_index(c, r);
+      c->map[cell] += w;
+      if (c->cur >= 0) { c->view[c->cur].map[cell] += w; c->view[c->cur].dirty = 1; }
     }
   }
   if (!isShort) { c->blkE += eBand; c->blkN++; c->blkT += dt; }
@@ -426,6 +487,173 @@ static void follow(ix_core *c, float dt, float mass) {
   }
 }
 
+// ---------- 3D: the point that agrees with every place ----------
+
+/// Which place are we at? The nearest known one, or a new one.
+static void choose_place(ix_core *c) {
+  int best = -1, oldest = 0;
+  float bd = VIEW_STEP * VIEW_STEP, worst = -1;
+  for (int i = 0; i < VIEWS; i++) {
+    view_t *v = &c->view[i];
+    if (!v->used) { if (worst < 1e9f) { worst = 1e9f; oldest = i; } continue; }
+    float d = 0;
+    for (int j = 0; j < 3; j++) d += (v->pos[j] - c->at[j]) * (v->pos[j] - c->at[j]);
+    if (d < bd) { bd = d; best = i; }
+    if (v->age > worst) { worst = v->age; oldest = i; }
+  }
+  if (best < 0) {
+    best = oldest;
+    memset(&c->view[best], 0, sizeof(view_t));
+    c->view[best].used = 1;
+    memcpy(c->view[best].pos, c->at, sizeof c->at);
+  }
+  c->cur = best;
+}
+
+static float place_weight(const view_t *v) {
+  return v->used ? fminf(1, v->heard / 0.3f) * expf(-v->age / 60.f) : 0;
+}
+
+static void search_room(ix_core *c) {
+  int list[VIEWS], n = 0;
+  float mid[3] = {0, 0, 0}, sw = 0, wt[VIEWS];
+  for (int i = 0; i < VIEWS; i++) {
+    view_t *v = &c->view[i];
+    float w = place_weight(v);
+    if (w < 0.15f) continue;
+    if (v->dirty) {
+      // votes -> smooth density, 1 = the same from everywhere
+      float sum = 0;
+      for (int g = 0; g < GRID; g++) {
+        float a = 0;
+        for (int p = 0; p < NEIGH; p++) a += c->vw[g][p] * v->map[c->nb[g][p]];
+        v->dens[g] = a; sum += a;
+      }
+      float k = sum > 0 ? GRID / sum : 0;
+      for (int g = 0; g < GRID; g++) v->dens[g] = logf(T[T_FLOOR] + v->dens[g] * k);
+      v->dirty = 0;
+    }
+    wt[n] = w; list[n++] = i;
+    for (int j = 0; j < 3; j++) mid[j] += w * v->pos[j];
+    sw += w;
+  }
+  c->spotViews = n;
+  if (n < 2) { c->spotOk = 0; return; }
+  for (int j = 0; j < 3; j++) mid[j] /= sw;
+  c->base = 0;
+  for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) {
+    float d = 0;
+    for (int j = 0; j < 3; j++) { float t = c->view[list[a]].pos[j] - c->view[list[b]].pos[j]; d += t * t; }
+    if (d > c->base * c->base) c->base = sqrtf(d);
+  }
+
+  float org[3] = {mid[0] - VOX * (VX / 2), mid[1] - VOX * (VX / 2), mid[2] - VOX * (VZ / 2)}, top = -1e9f;
+  for (int iz = 0; iz < VZ; iz++) for (int iy = 0; iy < VX; iy++) for (int ix = 0; ix < VX; ix++) {
+    float q[3] = {org[0] + VOX * ix, org[1] + VOX * iy, org[2] + VOX * iz}, s = 0;
+    for (int a = 0; a < n; a++) {
+      const view_t *v = &c->view[list[a]];
+      float x = q[0] - v->pos[0], y = q[1] - v->pos[1], z = q[2] - v->pos[2];
+      float l1 = fabsf(x) + fabsf(y) + fabsf(z) + 1e-6f;
+      x /= l1; y /= l1;
+      if (z < 0) {
+        float t = (1 - fabsf(y)) * (x < 0 ? -1.f : 1.f);
+        y = (1 - fabsf(x)) * (y < 0 ? -1.f : 1.f);
+        x = t;
+      }
+      int ia = (int)((x + 1) * 0.5f * OCT), ib = (int)((y + 1) * 0.5f * OCT);
+      if (ia < 0) ia = 0;
+      if (ia >= OCT) ia = OCT - 1;
+      if (ib < 0) ib = 0;
+      if (ib >= OCT) ib = OCT - 1;
+      s += wt[a] * v->dens[c->oct[ia][ib]];
+    }
+    // far cubes are more numerous along a line of sight: give every distance the same chance
+    float dx = q[0] - mid[0], dy = q[1] - mid[1], dz = q[2] - mid[2];
+    s = T[T_SHARP] * s - logf(dx * dx + dy * dy + dz * dz + 0.1f);
+    c->vox[iz][iy][ix] = s;
+    if (s > top) top = s;
+  }
+  // centre and spread of everything that fits nearly as well as the best cube
+  double m[3] = {0, 0, 0}, cc[3][3] = {{0}}, tot = 0;
+  for (int iz = 0; iz < VZ; iz++) for (int iy = 0; iy < VX; iy++) for (int ix = 0; ix < VX; ix++) {
+    float d = c->vox[iz][iy][ix] - top;
+    if (d < -8) continue;
+    double p = exp(d);
+    tot += p;
+    m[0] += p * (org[0] + VOX * ix); m[1] += p * (org[1] + VOX * iy); m[2] += p * (org[2] + VOX * iz);
+  }
+  if (tot <= 0) { c->spotOk = 0; return; }
+  for (int j = 0; j < 3; j++) m[j] /= tot;
+  for (int iz = 0; iz < VZ; iz++) for (int iy = 0; iy < VX; iy++) for (int ix = 0; ix < VX; ix++) {
+    float d = c->vox[iz][iy][ix] - top;
+    if (d < -8) continue;
+    double p = exp(d) / tot, q[3] = {org[0] + VOX * ix, org[1] + VOX * iy, org[2] + VOX * iz};
+    for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) cc[j][k] += p * (q[j] - m[j]) * (q[k] - m[k]);
+  }
+  for (int j = 0; j < 3; j++) {
+    c->spot[j] = (float)m[j];
+    for (int k = 0; k < 3; k++) c->cov[j][k] = (float)cc[j][k];
+  }
+  c->spotOk = 1;
+}
+
+/// After every result (~40 ms).
+static void place_step(ix_core *c, float dt, float mass) {
+  if (!c->havePos) return;
+  for (int i = 0; i < VIEWS; i++) if (c->view[i].used) c->view[i].age += dt;
+  if (c->cur >= 0) {
+    view_t *v = &c->view[c->cur];
+    v->age = 0;
+    if (mass > 0) {
+      v->heard += dt;
+      v->n += 1;
+      for (int j = 0; j < 3; j++) v->pos[j] += (c->at[j] - v->pos[j]) / v->n;
+      // staying long: newer sound slowly replaces older
+      float keep = expf(-dt / 12.f);
+      for (int g = 0; g < GRID; g++) v->map[g] *= keep;
+    }
+  }
+  choose_place(c);
+
+  // The sound clearly comes from somewhere else now: start over.
+  if (c->spotOk && mass > 0) {
+    const source_t *best = NULL;
+    for (int s = 0; s < SLOTS; s++) if (c->src[s].used && c->src[s].age < 0.2f && (!best || c->src[s].strength > best->strength)) best = &c->src[s];
+    if (best && best->strength > 0.6f && c->tonal < 0.4f) {
+      float d[3], l = 1e-6f, dotp = 0;
+      for (int j = 0; j < 3; j++) { d[j] = c->spot[j] - c->at[j]; l += d[j] * d[j]; }
+      for (int j = 0; j < 3; j++) dotp += d[j] / sqrtf(l) * best->v[j];
+      c->conflict = l > 0.25f && dotp < 0.77f ? c->conflict + dt : fmaxf(0, c->conflict - 2 * dt);
+      if (c->conflict > 3) forget_places(c);
+    }
+  }
+  c->spotT += dt;
+  if (c->spotT > 0.4f) { c->spotT = 0; search_room(c); }
+}
+
+void ix_set_position(ix_core *c, const float *xyz) {
+  c->havePos = xyz != NULL;
+  if (!xyz) { forget_places(c); return; }
+  memcpy(c->at, xyz, sizeof c->at);
+  if (c->cur < 0) choose_place(c);
+}
+
+int ix_spot(const ix_core *c, float *o) {
+  if (!c->havePos || !c->spotOk) return 0;
+  float d[3], l = 0;
+  for (int j = 0; j < 3; j++) { d[j] = c->spot[j] - c->at[j]; l += d[j] * d[j]; }
+  l = sqrtf(l) + 1e-6f;
+  float along = 0, all = 0;
+  for (int j = 0; j < 3; j++) { all += c->cov[j][j]; for (int k = 0; k < 3; k++) along += d[j] / l * c->cov[j][k] * d[k] / l; }
+  o[0] = c->spot[0]; o[1] = c->spot[1]; o[2] = c->spot[2];
+  o[3] = sqrtf(fmaxf(0, along));                 // uncertainty of the distance
+  o[4] = sqrtf(fmaxf(0, (all - along) / 2));     // uncertainty sideways
+  o[5] = (float)c->spotViews;
+  o[6] = c->base;
+  o[7] = l;
+  return 1;
+}
+
 int ix_feed(ix_core *c, const float *w, const float *y, const float *z, const float *x, int n, const float *pose9) {
   int ready = 0;
   if (pose9) { memcpy(c->pose, pose9, sizeof c->pose); c->havePose = 1; }
@@ -445,6 +673,7 @@ int ix_feed(ix_core *c, const float *w, const float *y, const float *z, const fl
     c->micW = l;
     for (int j = 0; j < 3; j++) c->mic[j] = l > 0 ? c->blkMic[j] / l : 0;
     follow(c, c->blkT, c->blkMass);
+    place_step(c, c->blkT, c->blkMass);
     c->blkT = c->blkE = c->blkMass = c->blkAll = 0;
     c->blkN = 0;
     c->blkMic[0] = c->blkMic[1] = c->blkMic[2] = 0;

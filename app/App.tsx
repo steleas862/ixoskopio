@@ -18,8 +18,8 @@ import StereoDirection, { ScopePreview, type Pose, type SpectrumEvent, type Star
 import { BearingFusion, pickTarget, wrap180 } from './lib/fusion';
 import { soundName } from './lib/sounds';
 import {
-  AimCalibration, DEFAULT_MAP, focalLength, headingOf, mapFromString, mapToString, pickMain, place,
-  type Mat3, type Placement, type Source, type Vec,
+  Coverage, focalLength, headingOf, normalize, pickMain, place, roomToDevice, spotIsGood,
+  type Placement, type Source, type Spot, type Vec,
 } from './lib/spatial';
 import { thingName } from './lib/things';
 
@@ -32,11 +32,13 @@ const RED = '#ff3d2e';
 const BG = '#070906';
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
+// Above 1.7 kHz the iPhone's 4 channels point the wrong way (measured on an iPhone 18 Pro: a sound straight
+// ahead comes out "below"). Until the app has been taught its microphones, directions use the lower part only.
+const RELIABLE_HZ = 1700;
 const BANDS = [
-  { label: 'ΟΛΑ', lo: 300, hi: 6000 },
+  { label: 'ΟΛΑ', lo: 300, hi: RELIABLE_HZ },
   { label: 'ΒΟΥΗΤΟ', lo: 80, hi: 500 },
-  { label: 'ΦΩΝΗ', lo: 300, hi: 3400 },
-  { label: 'ΣΦΥΡΙΓΜΑ', lo: 2500, hi: 9000 },
+  { label: 'ΨΗΛΑ', lo: RELIABLE_HZ, hi: 9000 },
 ];
 
 /** Used until the camera reports its own: field of view of the long side (degrees) and picture shape. */
@@ -80,19 +82,19 @@ function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
           <View key={i} style={[s.hazardBar, { left: i * 22 - 10 }]} />
         ))}
       </View>
-      <Text style={s.cls}>// ΑΚΟΥΣΤΙΚΟΣ ΕΝΤΟΠΙΣΜΟΣ · MK-5</Text>
+      <Text style={s.cls}>// ΑΚΟΥΣΤΙΚΟΣ ΕΝΤΟΠΙΣΜΟΣ · MK-6</Text>
       <Text style={s.title} numberOfLines={1} adjustsFontSizeToFit>
         ΗΧΟΣΚΟΠΙΟ
       </Text>
       <Text style={s.lead}>
-        Ακούει με όλα τα μικρόφωνα, βλέπει με την κάμερα και μετράει με το LiDAR. Δείχνει από πού έρχεται ο ήχος, πόσο
-        μακριά είναι και τι είναι.
+        Ακούει με όλα τα μικρόφωνα και ξέρει πού βρίσκεται το κινητό στο δωμάτιο. Περπατάς λίγο, και βρίσκει το σημείο
+        από όπου έρχεται ο ήχος.
       </Text>
       <View style={s.proc}>
         <Text style={s.procHead}>ΔΙΑΔΙΚΑΣΙΑ</Text>
         {[
-          'Την πρώτη φορά κάνεις βαθμονόμηση: στοχεύεις κάτι που παίζει ήχο (ραδιόφωνο, δεύτερο κινητό) και στρίβεις αργά.',
-          'Ακολούθησε το κόκκινο σημάδι ή τα βέλη. Ο κύκλος δείχνει πόσο σίγουρο είναι: η πηγή είναι κάπου εκεί μέσα.',
+          'Κούνα αργά το κινητό δεξιά-αριστερά στην αρχή, για να καταλάβει το δωμάτιο.',
+          'Περπάτα 1 με 2 μέτρα στο πλάι όσο ακούγεται ο ήχος. Το κόκκινο σημάδι καρφώνεται στο σημείο. Ο κύκλος δείχνει πόσο σίγουρο είναι.',
           'Για έναν συγκεκριμένο ήχο πάτα πάνω στο φάσμα, στον τόνο του: θα ακούει μόνο αυτόν. Με το ΦΩΤΟ κρατάς το εύρημα.',
         ].map((t, i) => (
           <View key={i} style={s.step}>
@@ -139,13 +141,18 @@ type Ui = {
   age: number; // seconds since last heard
   seen: string | null; // what the camera sees there
   others: { id: number; x: number; y: number }[]; // weaker sources in the picture
-  progress: number; // calibration, 0..1
+  spot: boolean; // the point in the room is known
+  places: number; // places listened from
+  err: number; // metres, uncertainty of the distance
+  share: number; // learning: directions covered, 0..1
+  left: number; // recording: seconds left
+  dots: { x: number; y: number; on: boolean; now: boolean }[];
 };
 
 const EMPTY_UI: Ui = {
   heard: false, fixed: false, ambiguous: true, inView: false, off: 0, turn: 0, tilt: 0, dirX: 1, dirY: 0, strength: 0,
   level: -90, heading: 0, sound: null, bands: [], peakHz: 0, alive: false, tonal: false,
-  distance: null, spread: 20, age: 0, seen: null, others: [], progress: 0,
+  distance: null, spread: 20, age: 0, seen: null, others: [], spot: false, places: 0, err: 0, share: 0, left: 0, dots: [],
 };
 
 function Scope() {
@@ -157,9 +164,9 @@ function Scope() {
   const [tone, setTone] = useState<number | null>(null);
   const [flip, setFlip] = useState(false);
   const [menu, setMenu] = useState(false);
-  const [calib, setCalib] = useState(0); // 0 off, 1 aim at a source, 2 turn slowly
+  const [learn, setLearn] = useState(0); // 0 off, 1 aim at the loudspeaker, 2 recording
   const [rec, setRec] = useState(0); // 0 off, 1 aim, 2 recording
-  const [probe, setProbe] = useState<string | null>(null); // ARKit test
+  const [probe, setProbe] = useState<string | null>(null); // result card
   const [toast, setToast] = useState<string | null>(null);
   const [ui, setUi] = useState<Ui>(EMPTY_UI);
 
@@ -171,7 +178,7 @@ function Scope() {
   const pose = useRef<Pose | null>(null);
   const h0 = useRef<number | null>(null);
   const spatialMode = useRef(false);
-  const axes = useRef<Mat3>(DEFAULT_MAP);
+  const spot = useRef<Spot | null>(null);
   const sources = useRef<Source[]>([]);
   const main = useRef<Source | null>(null);
   const tonal = useRef(0);
@@ -183,7 +190,8 @@ function Scope() {
   const lastAudio = useRef(0);
   const sound = useRef<{ id: string; at: number } | null>(null);
   const spectrum = useRef<SpectrumEvent | null>(null);
-  const aim = useRef<AimCalibration | null>(null);
+  const coverage = useRef<{ map: Coverage; source: Vec } | null>(null);
+  const recEnds = useRef(0);
   const startedAt = useRef(0);
   const placement = useRef<Placement | null>(null);
   const locked = useRef(false);
@@ -203,7 +211,11 @@ function Scope() {
   /** The source's direction in the room, or null. */
   const targetVec = (): Vec | null => {
     const p = pose.current;
-    if (spatialMode.current) return main.current ? [main.current.x, main.current.y, main.current.z] : null;
+    if (spatialMode.current) {
+      const q = spot.current;
+      if (p?.placed && spotIsGood(q)) return normalize([q.x - p.px, q.y - p.py, q.z - p.pz]);
+      return main.current ? [main.current.x, main.current.y, main.current.z] : null;
+    }
     if (!p) return null;
     // stereo: no height information, keep it on the camera's horizon line
     if (stereoTarget.current) return fromAngles(stereoTarget.current.az, p.pitch);
@@ -231,24 +243,23 @@ function Scope() {
   const startAudio = () => {
     startedAt.current = Date.now();
     const wantLidar = StereoDirection.getSetting('lidar') !== 'off';
-    return StereoDirection.start(StereoDirection.getSetting('mode') !== 'stereo', wantLidar)
+    const wantAR = StereoDirection.getSetting('ar') !== 'off';
+    return StereoDirection.start(StereoDirection.getSetting('mode') !== 'stereo', wantLidar, wantAR)
       .then((res) => {
         setInfo(res);
         setError(null);
         spatialMode.current = res.spatial;
-        const saved = mapFromString(StereoDirection.getSetting('axes'));
-        axes.current = saved ?? DEFAULT_MAP;
-        StereoDirection.setAxes(axes.current);
-        if (res.spatial && !saved) setCalib(1);
-        // If the microphones stay silent with the LiDAR on, carry on without it.
-        if (res.spatial && res.lidar)
+        spot.current = null;
+        main.current = null;
+        // If the microphones stay silent, drop the extras one by one and try again.
+        if (res.spatial && (res.ar || res.lidar))
           setTimeout(() => {
             if (lastAudio.current < startedAt.current && Date.now() - startedAt.current < 9000 && AppState.currentState === 'active') {
-              StereoDirection.setSetting('lidar', 'off');
-              say('ΤΟ LiDAR ΕΜΠΟΔΙΖΕΙ ΤΑ ΜΙΚΡΟΦΩΝΑ · ΣΥΝΕΧΙΖΩ ΧΩΡΙΣ');
-              startAudio();
+              StereoDirection.setSetting(res.ar ? 'ar' : 'lidar', 'off');
+              say(res.ar ? 'ΤΑ ΜΙΚΡΟΦΩΝΑ ΔΕΝ ΑΠΑΝΤΟΥΝ · ΔΟΚΙΜΑΖΩ ΧΩΡΙΣ 3D' : 'ΤΑ ΜΙΚΡΟΦΩΝΑ ΔΕΝ ΑΠΑΝΤΟΥΝ · ΔΟΚΙΜΑΖΩ ΧΩΡΙΣ LiDAR');
+              StereoDirection.stop().then(startAudio);
             }
-          }, 6000);
+          }, 7000);
       })
       .catch((e) => setError(String(e?.message ?? e)));
   };
@@ -272,6 +283,7 @@ function Scope() {
     fusion.reset();
     sources.current = [];
     main.current = null;
+    spot.current = null;
     stereoTarget.current = null;
   }, [band, tone, fusion]);
 
@@ -280,7 +292,7 @@ function Scope() {
     const now = () => Date.now();
     const afterReading = (conf: number) => {
       const pl = placement.current;
-      const fixedNow = spatialMode.current ? sure(main.current) : !!stereoTarget.current && !stereoTarget.current.ambiguous;
+      const fixedNow = spatialMode.current ? spotIsGood(spot.current) || sure(main.current) : !!stereoTarget.current && !stereoTarget.current.ambiguous;
       if (fixedNow && !wasFixed.current) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       wasFixed.current = fixedNow;
       const isLocked = !!pl && conf > 0.2 && pl.off < AHEAD;
@@ -291,6 +303,8 @@ function Scope() {
     const subs = [
       StereoDirection.addListener('onMotion', (p) => {
         pose.current = p;
+        const cov = coverage.current;
+        if (cov && p.placed) cov.map.add(roomToDevice(normalize([cov.source[0] - p.px, cov.source[1] - p.py, cov.source[2] - p.pz]), p));
         placeAll();
       }),
 
@@ -299,13 +313,9 @@ function Scope() {
         lastAudio.current = now();
         level.current = e.level;
         if (e.poseValid && !pose.current) pose.current = e; // this pose is as old as the sound; onMotion has the newest
-        if (aim.current) {
-          if (e.poseValid) aim.current.add([e.micX, e.micY, e.micZ], e.micWeight, e);
-          if (aim.current.progress >= 1) finishCalibration();
-          return;
-        }
         tonal.current = e.tonal;
         sources.current = e.sources;
+        spot.current = e.spot ?? null;
         main.current = pickMain(e.sources, main.current?.id ?? null);
         placeAll();
         afterReading(main.current && main.current.age < 1 ? main.current.strength : 0);
@@ -340,35 +350,49 @@ function Scope() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [W, H, f]);
 
-  // ---------- calibration ----------
-  const aimNow = () => {
+  // ---------- recordings ----------
+  /** The point of the room under the crosshair, from the LiDAR. */
+  const pointAhead = (): Vec | null => {
     const p = pose.current;
-    if (!p) return;
-    aim.current = new AimCalibration([p.fx, p.fy, p.fz]);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setCalib(2);
+    const d = StereoDirection.distanceAhead();
+    return p?.placed && d ? [p.px + p.fx * d, p.py + p.fy * d, p.pz + p.fz * d] : null;
   };
-  const finishCalibration = () => {
-    const res = aim.current?.solve();
-    aim.current = null;
-    if (!res) return;
-    if (res.error > 40 || res.sure < 0.1) {
-      say('ΔΕΝ ΒΓΗΚΕ ΚΑΘΑΡΑ · ΞΑΝΑ, ΠΙΟ ΔΥΝΑΤΑ ΚΑΙ ΠΙΟ ΚΟΝΤΑ');
-      setCalib(1);
+  const saved = (name: string) =>
+    setProbe(`ΑΠΟΘΗΚΕΥΤΗΚΕ.\n\nΕφαρμογή «Αρχεία» → Στο iPhone μου → Ηχοσκόπιο:\n${name}.wav\n${name}.json\n\nΣτείλε μου και τα δύο.`);
+
+  const recordNow = async () => {
+    setRec(2);
+    recEnds.current = Date.now() + 10000;
+    try {
+      const name = await StereoDirection.record('test', 10, pointAhead());
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      saved(name);
+    } catch (e: any) {
+      say(String(e?.message ?? 'ΔΕΝ ΑΠΟΘΗΚΕΥΤΗΚΕ'));
+    }
+    setRec(0);
+  };
+
+  /** Teaching the app this iPhone's microphones: a known sound from a known point, heard from every side of the phone. */
+  const learnNow = async () => {
+    const at = pointAhead();
+    if (!at) {
+      say(pose.current?.placed ? 'ΔΕΝ ΒΛΕΠΩ ΑΠΟΣΤΑΣΗ · ΠΛΗΣΙΑΣΕ ΛΙΓΟ' : 'ΚΟΥΝΑ ΛΙΓΟ ΤΟ ΚΙΝΗΤΟ ΝΑ ΒΡΕΙ ΤΟ ΔΩΜΑΤΙΟ');
       return;
     }
-    axes.current = res.axes;
-    StereoDirection.setAxes(res.axes);
-    StereoDirection.setSetting('axes', mapToString(res.axes));
-    main.current = null;
-    setCalib(0);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    say(`ΒΑΘΜΟΝΟΜΗΘΗΚΕ · ±${Math.round(res.error)}°`);
-  };
-  const skipCalibration = () => {
-    aim.current = null;
-    StereoDirection.setSetting('axes', mapToString(axes.current));
-    setCalib(0);
+    coverage.current = { map: new Coverage(), source: at };
+    recEnds.current = Date.now() + 60000;
+    setLearn(2);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    try {
+      const name = await StereoDirection.record('learn', 60, at);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      saved(name);
+    } catch (e: any) {
+      say(String(e?.message ?? 'ΔΕΝ ΑΠΟΘΗΚΕΥΤΗΚΕ'));
+    }
+    coverage.current = null;
+    setLearn(0);
   };
 
   // ---------- what the camera sees at the source: every 2.5 seconds ----------
@@ -387,33 +411,10 @@ function Scope() {
     return () => clearInterval(t);
   }, [W, H]);
 
-  // ---------- test recording ----------
-  const recordNow = async () => {
-    setRec(2);
-    try {
-      const name = await StereoDirection.record(10);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setProbe(`ΑΠΟΘΗΚΕΥΤΗΚΕ.\n\nΕφαρμογή «Αρχεία» → Στο iPhone μου → Ηχοσκόπιο:\n${name}.wav\n${name}.json`);
-    } catch (e: any) {
-      say(String(e?.message ?? 'ΔΕΝ ΑΠΟΘΗΚΕΥΤΗΚΕ'));
-    }
-    setRec(0);
-  };
-
-  // ---------- can ARKit run together with the microphones? ----------
-  const probeArkit = async () => {
+  const switchAR = () => {
+    StereoDirection.setSetting('ar', info?.ar ? 'off' : 'on');
     setMenu(false);
-    setProbe('ΤΕΣΤ ARKit…\n\nΚράτα το κινητό όρθιο και κούνα το σιγά για 8 δευτερόλεπτα.');
-    await StereoDirection.stop();
-    try {
-      const p = await StereoDirection.probeArkit();
-      setProbe(
-        `${p.ok ? 'ΔΟΥΛΕΥΟΥΝ ΜΑΖΙ' : 'ΔΕΝ ΔΟΥΛΕΥΟΥΝ ΜΑΖΙ'}\n\nΚαρέ ARKit: ${p.frames ?? 0} (με ήχο: ${p.framesWithAudio ?? 0})\nΜε θέση στο χώρο: ${p.tracked ?? 0}\nΜε βάθος LiDAR: ${p.depthFrames ?? 0}\nΚομμάτια ήχου: ${p.buffers ?? 0}, κανάλια: ${p.channels ?? 0}${p.problems.length ? `\n${p.problems.join('\n')}` : ''}\n\nΣτείλε screenshot.`,
-      );
-    } catch (e: any) {
-      setProbe(String(e?.message ?? e));
-    }
-    startAudio();
+    StereoDirection.stop().then(startAudio);
   };
 
   const switchLidar = () => {
@@ -430,8 +431,10 @@ function Scope() {
       const sp = spectrum.current;
       const snd = sound.current && Date.now() - sound.current.at < 3000 ? soundName(sound.current.id) : null;
       const m = spatialMode.current ? main.current : null;
+      const q3 = spotIsGood(spot.current) && p?.placed ? spot.current : null;
       const isTone = tonal.current > 0.5;
-      const spatialFixed = sure(m) && !isTone;
+      const spatialFixed = !!q3 || (sure(m) && !isTone);
+      const cov = coverage.current;
       const others: Ui['others'] = [];
       if (p && m)
         for (const q of sources.current) {
@@ -458,12 +461,22 @@ function Scope() {
         peakHz: sp?.peakHz ?? 0,
         alive: Date.now() - lastAudio.current < 3000,
         tonal: isTone,
-        distance: m?.distance ?? null,
-        spread: m?.spread ?? 20,
+        distance: q3 && p ? Math.hypot(q3.x - p.px, q3.y - p.py, q3.z - p.pz) : m?.distance ?? null,
+        spread: q3 ? Math.max(4, Math.atan2(q3.side, Math.max(0.3, q3.distance)) / D) : m?.spread ?? 20,
         age: m?.age ?? 0,
         seen: m && seen.current && seen.current.id === m.id && Date.now() - seen.current.at < 9000 ? seen.current.name : null,
         others,
-        progress: aim.current?.progress ?? 0,
+        spot: !!q3,
+        places: spot.current?.places ?? 0,
+        err: q3?.along ?? 0,
+        share: cov?.map.share ?? 0,
+        left: Math.max(0, Math.ceil((recEnds.current - Date.now()) / 1000)),
+        dots: cov
+          ? cov.map.points.map((d, k) => {
+              const [x, y] = Coverage.flat(d);
+              return { x, y, on: cov.map.heard.has(k), now: cov.map.now === k };
+            })
+          : [],
       });
     }, 100);
     return () => clearInterval(t);
@@ -529,9 +542,10 @@ function Scope() {
   // ---------- derived ----------
   const { heard, fixed, ambiguous, off, turn, tilt } = ui;
   const spatial = !!info?.spatial;
-  const busy = calib > 0 || rec === 1 || !!probe;
-  const old = spatial && ui.age > 1.5;
-  const maybe = spatial && ui.tonal && off < AHEAD; // a steady tone can fool the ear, don't promise
+  const busy = learn > 0 || rec === 1 || !!probe;
+  const old = spatial && !ui.spot && ui.age > 1.5;
+  const high = spatial && (tone ? tone > RELIABLE_HZ : BANDS[band].lo >= RELIABLE_HZ);
+  const maybe = spatial && (high || (ui.tonal && !ui.spot)) && off < AHEAD; // a steady tone can fool the ear, don't promise
   const ahead = heard && off < AHEAD && !maybe;
   const behind = heard && fixed && !ambiguous && off > 100;
   const parts: string[] = [];
@@ -552,11 +566,19 @@ function Scope() {
     : spatial
       ? old
         ? `ΤΕΛΕΥΤΑΙΑ ΘΕΣΗ · ΠΡΙΝ ${Math.round(ui.age)} s`
-        : ui.tonal
-          ? 'ΣΥΝΕΧΗΣ ΤΟΝΟΣ · ΔΟΚΙΜΑΣΕ ΑΠΟ ΑΛΛΗ ΘΕΣΗ'
-          : fixed
-            ? `ΣΤΟΧΟΣ ΚΛΕΙΔΩΜΕΝΟΣ · ±${Math.round(ui.spread)}°`
-            : 'ΑΣΘΕΝΕΣ ΣΗΜΑ · ΠΛΗΣΙΑΣΕ Ή ΔΙΑΛΕΞΕ ΤΟΝΟ'
+        : high
+          ? 'ΨΗΛΟΣ ΗΧΟΣ · Η ΚΑΤΕΥΘΥΝΣΗ ΔΕΝ ΕΙΝΑΙ ΑΚΡΙΒΗΣ'
+          : ui.spot
+            ? `ΣΗΜΕΙΟ ΣΤΟ ΔΩΜΑΤΙΟ · ${ui.places} ΘΕΣΕΙΣ · ±${fmtM(ui.err)}`
+            : ui.tonal
+              ? info?.ar
+                ? 'ΣΥΝΕΧΗΣ ΤΟΝΟΣ · ΠΕΡΠΑΤΑ ΓΙΑ ΝΑ ΒΡΕΘΕΙ'
+                : 'ΣΥΝΕΧΗΣ ΤΟΝΟΣ · ΔΟΚΙΜΑΣΕ ΑΠΟ ΑΛΛΗ ΘΕΣΗ'
+              : fixed
+                ? info?.ar
+                  ? 'ΠΕΡΠΑΤΑ 1-2 ΜΕΤΡΑ ΣΤΟ ΠΛΑΪ ΓΙΑ ΤΟ ΣΗΜΕΙΟ'
+                  : `ΣΤΟΧΟΣ ΚΛΕΙΔΩΜΕΝΟΣ · ±${Math.round(ui.spread)}°`
+                : 'ΑΣΘΕΝΕΣ ΣΗΜΑ · ΠΛΗΣΙΑΣΕ Ή ΔΙΑΛΕΞΕ ΤΟΝΟ'
       : fixed && !ambiguous
         ? 'ΣΤΟΧΟΣ ΚΛΕΙΔΩΜΕΝΟΣ ΣΤΟ ΧΩΡΟ'
         : 'ΣΤΡΙΨΕ ΛΙΓΟ ΓΙΑ ΜΠΡΟΣ / ΠΙΣΩ';
@@ -566,9 +588,7 @@ function Scope() {
       ? 'ΕΚΚΙΝΗΣΗ'
       : spatial
         ? ui.alive
-          ? info.lidar
-            ? '4 ΚΑΝΑΛΙΑ · LiDAR ●'
-            : '4 ΚΑΝΑΛΙΑ ●'
+          ? `4 ΚΑΝΑΛΙΑ${info.ar ? ' · 3D' : ''}${info.lidar ? ' · LiDAR' : ''} ●`
           : '4 ΚΑΝΑΛΙΑ · ΧΩΡΙΣ ΣΗΜΑ'
         : info.stereo
           ? 'ΣΤΕΡΕΟ ●'
@@ -687,29 +707,45 @@ function Scope() {
         </View>
       )}
 
-      {/* calibration */}
-      {calib > 0 && (
+      {/* teaching the microphones */}
+      {learn === 1 && (
         <View style={[s.abs, s.card, { left: 14, right: 14, top: frameTop - 6 }]}>
-          <Text style={s.cardHead}>ΒΑΘΜΟΝΟΜΗΣΗ {calib}/2</Text>
+          <Text style={s.cardHead}>ΕΚΜΑΘΗΣΗ ΜΙΚΡΟΦΩΝΩΝ</Text>
           <Text style={s.cardText}>
-            {calib === 1
-              ? 'Σε δωμάτιο με έπιπλα, βάλε ομιλία να παίζει (ραδιόφωνο, άλλο κινητό) 1,5 μέτρο μακριά. Φέρε το σταυρόνημα πάνω του και πάτα ΣΤΟΧΕΥΩ.'
-              : 'Μείνε στη θέση σου. Στρίψε αργά αριστερά-δεξιά και γείρε πάνω-κάτω, μέχρι να γεμίσει η μπάρα.'}
+            Παίξε δυνατά στον υπολογιστή το αρχείο ixoskopio-chirp.wav. Στάσου 1 μέτρο από το ΑΡΙΣΤΕΡΟ ηχείο, βάλε το
+            σταυρόνημα πάνω του και πάτα ΕΝΑΡΞΗ.
           </Text>
-          {calib === 2 && (
-            <View style={[s.levelTrack, { flex: 0, marginTop: 12 }]}>
-              <View style={[s.levelFill, { width: `${Math.round(ui.progress * 100)}%` }]} />
-            </View>
-          )}
           <View style={s.cardRow}>
-            {calib === 1 && (
-              <Pressable onPress={aimNow} style={({ pressed }) => [s.cardBtn, s.cardMain, pressed && { opacity: 0.7 }]}>
-                <Text style={[s.cardBtnText, { color: BG }]}>ΣΤΟΧΕΥΩ</Text>
-              </Pressable>
-            )}
-            <Pressable onPress={skipCalibration} style={({ pressed }) => [s.cardBtn, pressed && { opacity: 0.7 }]}>
-              <Text style={s.cardBtnText}>ΠΑΡΑΛΕΙΨΗ</Text>
+            <Pressable onPress={learnNow} style={({ pressed }) => [s.cardBtn, s.cardMain, pressed && { opacity: 0.7 }]}>
+              <Text style={[s.cardBtnText, { color: BG }]}>ΕΝΑΡΞΗ</Text>
             </Pressable>
+            <Pressable onPress={() => setLearn(0)} style={({ pressed }) => [s.cardBtn, pressed && { opacity: 0.7 }]}>
+              <Text style={s.cardBtnText}>ΑΚΥΡΟ</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+      {learn === 2 && (
+        <View style={[s.abs, s.card, { left: 14, right: 14, top: frameTop - 6 }]} pointerEvents="none">
+          <Text style={s.cardHead}>
+            {Math.round(ui.share * 100)}% · ΜΕΝΟΥΝ {ui.left} s
+          </Text>
+          <Text style={s.cardText}>
+            Μείνε στη θέση σου και γύρνα αργά το ΚΙΝΗΤΟ προς κάθε κατεύθυνση: πλάι, ανάποδα, πλάτη στο ηχείο. Κάθε τελεία
+            πρέπει να ανάψει.
+          </Text>
+          <View style={{ height: 130 }}>
+            {ui.dots.map((d, k) => (
+              <View
+                key={k}
+                style={[
+                  s.cover,
+                  { left: `${50 + 47 * d.x}%`, top: 60 - 58 * d.y },
+                  d.on && { backgroundColor: HUD },
+                  d.now && { backgroundColor: RED, borderColor: RED, transform: [{ scale: 1.5 }] },
+                ]}
+              />
+            ))}
           </View>
         </View>
       )}
@@ -733,7 +769,7 @@ function Scope() {
       )}
       {rec === 2 && (
         <View style={[s.abs, { left: 0, right: 0, top: frameTop + 96, alignItems: 'center' }]} pointerEvents="none">
-          <Text style={[s.toast, { backgroundColor: RED, color: '#fff' }]}>● ΓΡΑΦΕΙ · ΣΤΡΙΒΕ ΑΡΓΑ</Text>
+          <Text style={[s.toast, { backgroundColor: RED, color: '#fff' }]}>● ΓΡΑΦΕΙ {ui.left} · ΣΤΡΙΒΕ ΑΡΓΑ</Text>
         </View>
       )}
 
@@ -754,10 +790,10 @@ function Scope() {
             <Text style={s.cardHead}>ΡΥΘΜΙΣΕΙΣ</Text>
             {spatial && (
               <>
-                <MenuItem label="ΒΑΘΜΟΝΟΜΗΣΗ ΜΙΚΡΟΦΩΝΩΝ" onPress={() => { setMenu(false); setTone(null); setBand(0); setCalib(1); }} />
+                <MenuItem label="ΕΚΜΑΘΗΣΗ ΜΙΚΡΟΦΩΝΩΝ (60 s)" onPress={() => { setMenu(false); setTone(null); setBand(0); setLearn(1); }} />
                 <MenuItem label="ΕΓΓΡΑΦΗ ΔΟΚΙΜΗΣ (10 s)" onPress={() => { setMenu(false); setRec(1); }} />
-                <MenuItem label="ΤΕΣΤ ARKit ΓΙΑ 3D ΧΑΡΤΗ" onPress={probeArkit} />
-                <MenuItem label={info?.lidar ? 'LiDAR: ΑΝΟΙΧΤΟ' : 'LiDAR: ΚΛΕΙΣΤΟ'} onPress={switchLidar} />
+                <MenuItem label={info?.ar ? 'ΘΕΣΗ ΣΤΟ ΔΩΜΑΤΙΟ (3D): ΑΝΟΙΧΤΗ' : 'ΘΕΣΗ ΣΤΟ ΔΩΜΑΤΙΟ (3D): ΚΛΕΙΣΤΗ'} onPress={switchAR} />
+                {!info?.ar && <MenuItem label={info?.lidar ? 'LiDAR: ΑΝΟΙΧΤΟ' : 'LiDAR: ΚΛΕΙΣΤΟ'} onPress={switchLidar} />}
               </>
             )}
             {!spatial && <MenuItem label={flip ? 'ΑΡΙΣΤΕΡΑ ↔ ΔΕΞΙΑ: ΑΝΤΙΣΤΡΑΜΜΕΝΟ' : 'ΑΡΙΣΤΕΡΑ ↔ ΔΕΞΙΑ: ΚΑΝΟΝΙΚΟ'} onPress={() => setFlip((v) => !v)} />}
@@ -873,6 +909,7 @@ const s = StyleSheet.create({
   tint: { backgroundColor: 'rgba(4,12,3,0.28)' },
   corner: { borderColor: HUD2 },
   sure: { borderWidth: 1.5, borderColor: 'rgba(255,61,46,0.75)', backgroundColor: 'rgba(255,61,46,0.07)' },
+  cover: { position: 'absolute', width: 9, height: 9, borderRadius: 5, borderWidth: 1, borderColor: HUD2 },
   other: { width: 18, height: 18, borderWidth: 2, borderColor: AMB, transform: [{ rotate: '45deg' }] },
   line: { position: 'absolute', backgroundColor: HUD },
   dot: { position: 'absolute', left: 56, top: 56, width: 8, height: 8, borderRadius: 4 },

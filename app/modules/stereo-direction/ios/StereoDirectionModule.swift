@@ -24,7 +24,8 @@ import simd
 //  • Camera: ScopePreviewView shows the back camera from the same capture session as the microphones.
 //  • look(): what object the camera sees at a point (Vision).
 //  • snapshot(): camera frame + target + readings, saved to Photos.
-//  • record(): raw test recording. probeArkit(): can ARKit and the 4 channels run together?
+//  • record(): raw recording for testing the method and for teaching it this iPhone's microphones.
+// With ARKit running, the phone's position is known too: IxCore finds the point of the room the sound comes from.
 
 /// Where the phone points, in a room-fixed frame (z up, heading clockwise, arbitrary zero).
 private struct Pose {
@@ -34,6 +35,8 @@ private struct Pose {
   var up = simd_double3(0, 0, 1)       // screen up, in the room frame
   var forward = simd_double3(0, 1, 0)  // back camera, in the room frame
   var valid = false
+  var position = simd_double3(0, 0, 0) // metres, room frame (ARKit only)
+  var placed = false                   // position known
 
   func dict() -> [String: Any?] {
     [
@@ -42,6 +45,7 @@ private struct Pose {
       "rx": right.x, "ry": right.y, "rz": right.z,
       "ux": up.x, "uy": up.y, "uz": up.z,
       "fx": forward.x, "fy": forward.y, "fz": forward.z,
+      "px": position.x, "py": position.y, "pz": position.z, "placed": placed,
       "poseValid": valid
     ]
   }
@@ -81,7 +85,7 @@ public class StereoDirectionModule: Module {
   private let maxLagSeconds: Double = 0.0006
 
   // ---------- shared band ----------
-  private var band: (Double, Double) = (300, 6000)
+  private var band: (Double, Double) = (300, 1700)
   private var pendingBand: (Double, Double)?
   private var pendingSpatialBand: (Double, Double)?
   private let lock = NSLock()
@@ -90,14 +94,12 @@ public class StereoDirectionModule: Module {
   private var spatial = false
   private var ixCore: OpaquePointer?        // IxCore, used only on the audio queue
   private var ixRate: Double = 0
-  private var pendingAxes: [Float]?
-  private var axes: [Float] = [0, -1, 0, 0, 0, 1, -1, 0, 0]
   private var sourceBuf = [Float](repeating: 0, count: 24)
-  private var micBuf = [Float](repeating: 0, count: 3)
+  private var spotBuf = [Float](repeating: 0, count: 8)
   private var emitCount = 0
   private var distances: [Int: Double] = [:]
   private var recorder: Recorder?
-  private var probe: ArkitProbe?
+  private var pendingReset = false
 
   // ---------- spectrum ----------
   private let spectrum = SpectrumMeter()
@@ -132,11 +134,17 @@ public class StereoDirectionModule: Module {
 
     // wantSpatial: use all microphones (4-channel spatial) when the iPhone supports it; false forces stereo.
     // wantLidar: measure distance with the LiDAR scanner when there is one.
-    AsyncFunction("start") { (wantSpatial: Bool?, wantLidar: Bool?, promise: Promise) in
-      self.startMotion()
+    // wantAR: run ARKit too, so the phone's position in the room is known.
+    AsyncFunction("start") { (wantSpatial: Bool?, wantLidar: Bool?, wantAR: Bool?, promise: Promise) in
       let hub = CaptureHub.shared
       hub.onFOA = { [weak self] ch, n, sr, t in self?.processSpatial(ch, n, sr, t) }
-      hub.start(wantSpatial: wantSpatial ?? true, wantLidar: wantLidar ?? true) { spatial in
+      hub.onArPose = { [weak self] m, placed, t in self?.handleArPose(m, placed, t) }
+      hub.onArReset = { [weak self] in
+        guard let self = self else { return }
+        self.lock.lock(); self.pendingReset = true; self.lock.unlock()
+      }
+      hub.start(wantSpatial: wantSpatial ?? true, wantLidar: wantLidar ?? true, wantAR: wantAR ?? true) { spatial in
+        if hub.usingAR { self.motion.stopDeviceMotionUpdates() } else { self.startMotion() }
         if spatial { self.stopEngine() }
         self.spatial = spatial
         var engineError: String?
@@ -155,6 +163,7 @@ public class StereoDirectionModule: Module {
           "motion": self.motion.isDeviceMotionAvailable,
           "recognition": true,
           "lidar": hub.lidar,
+          "ar": hub.usingAR,
           "fov": hub.longFov,
           "aspect": hub.aspect
         ]
@@ -168,36 +177,26 @@ public class StereoDirectionModule: Module {
       CaptureHub.shared.stop { promise.resolve(true) }
     }
 
-    // Microphone axes → phone axes, 9 numbers row by row (from the calibration).
-    Function("setAxes") { (m: [Double]) in
-      guard m.count == 9 else { return }
-      self.lock.lock()
-      self.pendingAxes = m.map { Float($0) }
-      self.lock.unlock()
+    // Metres to the surface under the crosshair (LiDAR), nil when unknown.
+    Function("distanceAhead") { () -> Double? in
+      CaptureHub.shared.distance(x: 0, y: 0, z: -1)
     }
 
-    // Test recording: raw channels + movement. The phone must be pointing at the real source when it starts.
-    AsyncFunction("record") { (seconds: Double, promise: Promise) in
+    // Raw recording. kind: "test" or "learn". truth: the real source's position in the room (x, y, z metres) when
+    // known; the direction the phone points at the start is always kept as well.
+    AsyncFunction("record") { (kind: String, seconds: Double, truth: [Double]?, promise: Promise) in
       let p = self.currentPose()
-      self.lock.lock()
-      let axes = self.axes.map { Double($0) }
-      self.recorder = Recorder(seconds: seconds, truth: [p.forward.x, p.forward.y, p.forward.z], axes: axes) { result in
+      var info: [String: Any] = ["truthRoom": [p.forward.x, p.forward.y, p.forward.z]]
+      if let t = truth, t.count == 3 { info["truthPoint"] = t }
+      let rec = Recorder(kind: kind, seconds: seconds, truth: info) { result in
         switch result {
         case .success(let name): promise.resolve(name)
         case .failure(let error): promise.reject("ERR_RECORD", error.localizedDescription)
         }
       }
+      self.lock.lock()
+      self.recorder = rec
       self.lock.unlock()
-    }
-
-    // Can ARKit and the 4-channel microphones run together on this iPhone? Call stop() first.
-    AsyncFunction("probeArkit") { (promise: Promise) in
-      let probe = ArkitProbe()
-      self.probe = probe
-      probe.run { result in
-        self.probe = nil
-        promise.resolve(result)
-      }
     }
 
     // What the camera sees around a point of the screen: the likeliest names (Vision's own English ids).
@@ -284,10 +283,13 @@ public class StereoDirectionModule: Module {
     if heading < 0 { heading += 360 }
     let pitch = asin(max(-1, min(1, forward.z))) * 180 / Double.pi
 
-    let p = Pose(heading: heading, pitch: pitch, right: right, up: up, forward: forward, valid: true)
+    store(Pose(heading: heading, pitch: pitch, right: right, up: up, forward: forward, valid: true), dm.timestamp)
+  }
+
+  private func store(_ p: Pose, _ t: TimeInterval) {
     poseLock.lock()
     pose = p
-    history.append((t: dm.timestamp, pose: p))
+    history.append((t: t, pose: p))
     if history.count > 100 { history.removeFirst(history.count - 100) }
     poseLock.unlock()
 
@@ -297,6 +299,18 @@ public class StereoDirectionModule: Module {
       let payload = p.dict()
       DispatchQueue.main.async { [weak self] in self?.sendEvent("onMotion", payload) }
     }
+  }
+
+  /// ARKit's camera → the same room frame as above (z up). The camera sits sideways in an upright phone:
+  /// its x axis points to the phone's bottom, its y axis to the phone's right.
+  private func handleArPose(_ m: simd_float4x4, _ placed: Bool, _ t: TimeInterval) {
+    let room: (simd_float4) -> simd_double3 = { v in simd_double3(Double(v.x), Double(-v.z), Double(v.y)) }
+    let right = room(m.columns.1), up = -room(m.columns.0), forward = -room(m.columns.2)
+    var heading = atan2(forward.x, forward.y) * 180 / Double.pi
+    if heading < 0 { heading += 360 }
+    let pitch = asin(max(-1, min(1, forward.z))) * 180 / Double.pi
+    store(Pose(heading: heading, pitch: pitch, right: right, up: up, forward: forward, valid: true,
+               position: room(m.columns.3), placed: placed), t)
   }
 
   private func currentPose() -> Pose {
@@ -334,11 +348,10 @@ public class StereoDirectionModule: Module {
   private func processSpatial(_ ch: [UnsafePointer<Float>], _ n: Int, _ sr: Double, _ heardAt: TimeInterval) {
     lock.lock()
     let newBand = pendingSpatialBand
-    let newAxes = pendingAxes
+    let reset = pendingReset
     let rec = recorder
     pendingSpatialBand = nil
-    pendingAxes = nil
-    if let a = newAxes { axes = a }
+    pendingReset = false
     lock.unlock()
     if let b = newBand { band = b }
 
@@ -346,13 +359,9 @@ public class StereoDirectionModule: Module {
       if let old = ixCore { ix_destroy(old) }
       ixCore = ix_create(sr)
       ixRate = sr
-      if let c = ixCore {
-        ix_set_axes(c, axes)
-        ix_set_band(c, band.0, band.1)
-      }
+      if let c = ixCore { ix_set_band(c, band.0, band.1) }
     } else if let c = ixCore {
-      if newAxes != nil { ix_set_axes(c, axes) }
-      if newBand != nil { ix_set_band(c, band.0, band.1) }
+      if newBand != nil { ix_set_band(c, band.0, band.1) } else if reset { ix_reset(c) }
     }
     guard let core = ixCore else { return }
 
@@ -364,7 +373,9 @@ public class StereoDirectionModule: Module {
 
     let p = poseAt(heardAt)
     let m = p.matrix()
-    if let r = rec, r.add(ch, n, sr, pose: m) {
+    let at = [Float(p.position.x), Float(p.position.y), Float(p.position.z)]
+    if p.placed { ix_set_position(core, at) }
+    if let r = rec, r.add(ch, n, sr, pose: m + at + [p.placed ? 1 : 0]) {
       lock.lock(); recorder = nil; lock.unlock()
       DispatchQueue.global(qos: .utility).async { r.finish() }
     }
@@ -393,14 +404,13 @@ public class StereoDirectionModule: Module {
       sources.append(one)
     }
     if distances.count > 12 { distances.removeAll() }
-    let weight = ix_mic_direction(core, &micBuf)
-
     var payload = p.dict()
     payload["sources"] = sources
-    payload["micX"] = Double(micBuf[0])
-    payload["micY"] = Double(micBuf[1])
-    payload["micZ"] = Double(micBuf[2])
-    payload["micWeight"] = Double(weight)
+    let hasSpot = ix_spot(core, &spotBuf)
+    if p.placed && hasSpot == 1 {
+      let q = spotBuf.map { Double($0) }
+      payload["spot"] = ["x": q[0], "y": q[1], "z": q[2], "along": q[3], "side": q[4], "places": q[5], "base": q[6], "distance": q[7]]
+    }
     payload["level"] = Double(ix_level(core))
     payload["clarity"] = Double(ix_clarity(core))
     payload["tonal"] = Double(ix_tonal(core))

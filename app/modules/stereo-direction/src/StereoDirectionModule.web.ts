@@ -1,21 +1,20 @@
 import { registerWebModule, NativeModule } from 'expo';
 
-import { ArkitProbeResult, StereoDirectionModuleEvents } from './StereoDirection.types';
+import { StereoDirectionModuleEvents } from './StereoDirection.types';
 
 // The direction finder needs the iPhone's microphones and sensors; there is no web version.
 class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
-  async start(_wantSpatial?: boolean, _wantLidar?: boolean): Promise<never> {
+  async start(_wantSpatial?: boolean, _wantLidar?: boolean, _wantAR?: boolean): Promise<never> {
     throw new Error('Μόνο σε iPhone.');
   }
   async stop() {
     return true;
   }
-  setAxes(_m: number[]) {}
-  async record(_seconds: number): Promise<string> {
-    return '';
+  distanceAhead(): number | null {
+    return null;
   }
-  async probeArkit(): Promise<ArkitProbeResult> {
-    return { ok: false, problems: [] };
+  async record(_kind: string, _seconds: number, _truth: number[] | null): Promise<string> {
+    return '';
   }
   async look(): Promise<{ id: string; confidence: number }[]> {
     return [];

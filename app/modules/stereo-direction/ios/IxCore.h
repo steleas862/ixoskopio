@@ -33,6 +33,15 @@ void ix_set_axes(ix_core *c, const float *m9);
 /// Returns 1 when new results are ready (about 25 times a second).
 int ix_feed(ix_core *c, const float *w, const float *y, const float *z, const float *x, int n, const float *pose9);
 
+/// Where the phone is in the room, 3 floats, metres (ARKit). NULL = unknown. Call before ix_feed.
+void ix_set_position(ix_core *c, const float *xyz);
+
+/// The point in the room the sound comes from, found by listening from several places.
+/// Writes 8 floats: x, y, z (room, metres), uncertainty of the distance (m), uncertainty sideways (m),
+/// places listened from, largest distance between them (m), distance from the phone (m).
+/// Returns 0 while there is no answer.
+int ix_spot(const ix_core *c, float *out8);
+
 /// Sources, strongest first. Returns how many were written (0..3).
 int ix_sources(const ix_core *c, float *out);
 

@@ -1,6 +1,6 @@
 import {
-  AXIS_CHOICES, AimCalibration, DEFAULT_MAP, apply, deviceToRoom, focalLength, normalize, pickMain, place, roomToDevice,
-  type Mat3, type PoseVectors, type Source, type Vec,
+  Coverage, DEFAULT_MAP, apply, deviceToRoom, focalLength, normalize, pickMain, place, roomToDevice, spotIsGood,
+  type Mat3, type PoseVectors, type Source, type Spot, type Vec,
 } from '../lib/spatial.ts';
 
 const D = Math.PI / 180;
@@ -39,31 +39,17 @@ function randomRotation(): Mat3 {
   return [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
 }
 
-/** Aim at a source, then sweep the phone; the microphones sit at an unknown rotation, 1 in 4 readings is an echo. */
-function calibrateOnce(truth: Mat3) {
-  const src = fromAngles(70, -5);
-  const cal = new AimCalibration(src);
-  const inv = transpose(truth);
-  let i = 0;
-  for (; cal.progress < 1 && i < 1500; i++) {
-    const p = pose(70 + 40 * Math.sin(i / 25), -5 + 25 * Math.sin(i / 41));
-    const clean = apply(inv, roomToDevice(src, p));
-    const v = rnd() < 0.25 ? ([gauss(), gauss(), gauss()] as Vec) : ([0, 1, 2].map((k) => clean[k] + 0.25 * gauss()) as Vec);
-    cal.add(normalize(v), 1, p);
-  }
-  return { ...cal.solve(), readings: i };
-}
+// 2. teaching: turning the phone everywhere covers every direction, standing still covers one
 {
-  let right = 0, seconds = 0;
-  for (const truth of AXIS_CHOICES) {
-    const r = calibrateOnce(truth);
-    if (r.axes.every((x, i) => x === truth[i])) right++;
-    seconds = Math.max(seconds, r.readings * 0.04);
-  }
-  check('βαθμονόμηση: βρίσκει και τους 48 προσανατολισμούς, με θόρυβο και αντηχήσεις', right === 48, { right, seconds: seconds.toFixed(0) });
-  const still = new AimCalibration(fromAngles(0, 0));
-  for (let i = 0; i < 400; i++) still.add([1, 0, 0], 1, pose(0, 0));
-  check('βαθμονόμηση: δεν τελειώνει αν δεν κουνηθεί το κινητό', still.progress < 0.1);
+  const all = new Coverage(), src = fromAngles(70, -5);
+  for (let i = 0; i < 1800; i++) all.add(roomToDevice(src, pose(i * 1.37, 85 * Math.sin(i / 60))));
+  check('εκμάθηση: γυρνώντας το κινητό παντού καλύπτονται σχεδόν όλες οι κατευθύνσεις', all.share > 0.85, { share: all.share.toFixed(2) });
+  const still = new Coverage();
+  for (let i = 0; i < 300; i++) still.add(roomToDevice(src, pose(70, -5)));
+  check('εκμάθηση: ακίνητο κινητό = μία κατεύθυνση', still.heard.size === 1);
+  const [fx, fy] = Coverage.flat([0, 0, -1]);
+  const [rx] = Coverage.flat([1, 0, 0]);
+  check('εκμάθηση: μπροστά = κέντρο χάρτη, δεξιά = δεξιά', Math.abs(fx) < 1e-9 && Math.abs(fy) < 1e-9 && Math.abs(rx - 0.5) < 1e-9);
 }
 
 // 3. placement on screen
@@ -101,6 +87,12 @@ function calibrateOnce(truth: Mat3) {
   check('κύρια πηγή: αλλάζει όταν η άλλη είναι καθαρά δυνατότερη', pickMain([q(2, 0.9), q(1, 0.3)], 1)?.id === 2);
   check('κύρια πηγή: θυμάται ένα μπιπ που σώπασε', pickMain([q(1, 0.1, 12)], 1)?.id === 1);
   check('κύρια πηγή: τίποτα όταν δεν ακούγεται τίποτα', pickMain([], 1) === null);
+}
+
+// 5b. the point in the room is only trusted after moving
+{
+  const q = (places: number, base: number, side: number): Spot => ({ x: 0, y: 2, z: 0, along: 0.4, side, places, base, distance: 2 });
+  check('σημείο: όχι χωρίς περπάτημα, ναι μετά', !spotIsGood(q(2, 0.3, 0.3)) && spotIsGood(q(5, 1.1, 0.3)) && !spotIsGood(q(5, 1.1, 1.5)) && !spotIsGood(null));
 }
 
 // 6. lens: a point at half the field of view lands on the picture's edge
