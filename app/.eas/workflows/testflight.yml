@@ -7,6 +7,8 @@ name: TestFlight
 on:
   push:
     branches: ['testflight']
+  # και με το χέρι, από το κουμπί «Run workflow» στο expo.dev
+  workflow_dispatch: {}
 
 jobs:
   build_ios:
