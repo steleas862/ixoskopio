@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "Ηχοσκόπιο",
+    "slug": "ixoskopio",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#070906",
+    "platforms": ["ios"],
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.steleas.ixoskopio",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Το Ηχοσκόπιο χρησιμοποιεί την κάμερα για να δείχνει πάνω στην εικόνα από πού έρχεται ο ήχος.",
+          "microphonePermission": "Το Ηχοσκόπιο ακούει από τα μικρόφωνα για να βρει την κατεύθυνση του ήχου. Τίποτα δεν ηχογραφείται.",
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
+  }
+}
