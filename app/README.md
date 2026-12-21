@@ -34,6 +34,10 @@ npx eas-cli@latest build -p ios --profile production --auto-submit
 
 Στο τέλος η εφαρμογή ανεβαίνει στο TestFlight και την εγκαθιστάς από εκεί. Το bundle id είναι `com.steleas.ixoskopio` (το αλλάζεις στο `app.json` αν θες).
 
+## Επόμενες φορές από το κινητό
+
+Μετά το πρώτο build από υπολογιστή, μπορείς να ξεκινάς νέα builds και από το κινητό: στο expo.dev, στις ρυθμίσεις GitHub του project, σύνδεσε το repo `steleas862/ixoskopio` με Base directory `app`, και μετά από τη λίστα Builds πάτα «Build from GitHub» (iOS, profile production).
+
 ## Οδηγία για Claude Code
 
 > Στο φάκελο `app/` υπάρχει μια εφαρμογή Expo (SDK 58) με local native module `modules/stereo-direction` (Swift). Κάνε `npm install` και ένα iOS build (`npx expo run:ios --device` αν υπάρχει Mac, αλλιώς `eas build -p ios --profile production`). Αν η Swift δεν μεταγλωττίζεται, διόρθωσέ τη χωρίς να αλλάξεις τον αλγόριθμο. Μετά έλεγξε σε πραγματικό iPhone: με θόρυβο αριστερά από την κάμερα το κόκκινο σημάδι πρέπει να πάει αριστερά. Αν πηγαίνει ανάποδα, άλλαξε το πρόσημο στο Swift (`ildAngle`/`itdAngle`). Αν η κίνηση είναι πολύ μικρή ή πολύ απότομη, ρύθμισε το `ildFull` (τώρα 9 dB).
