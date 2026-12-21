@@ -19,7 +19,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "test:fusion": "node --experimental-transform-types --no-warnings tests/fusion.test.ts"
   },
   "private": true
 }

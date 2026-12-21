@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   AppState,
@@ -14,7 +14,9 @@ import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo
 import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 
-import StereoDirection, { type StartResult } from './modules/stereo-direction';
+import StereoDirection, { type Pose, type StartResult } from './modules/stereo-direction';
+import { BearingFusion, pickTarget, wrap180 } from './lib/fusion';
+import { soundName } from './lib/sounds';
 
 // ---------- look ----------
 const HUD = '#8ef25e';
@@ -36,6 +38,10 @@ const BANDS = [
 const LONG_FOV = 64;
 /** Within this many degrees the source counts as "straight ahead". */
 const AHEAD = 6;
+/** Compass tape: pixels per degree. */
+const PPD = 3;
+/** Fixed-in-room target needs at least this much evidence. */
+const MIN_STRENGTH = 0.25;
 
 export default function App() {
   const [cam, requestCam] = useCameraPermissions();
@@ -64,19 +70,20 @@ function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
           <View key={i} style={[s.hazardBar, { left: i * 22 - 10 }]} />
         ))}
       </View>
-      <Text style={s.cls}>// ΑΚΟΥΣΤΙΚΟΣ ΕΝΤΟΠΙΣΜΟΣ · MK-2</Text>
+      <Text style={s.cls}>// ΑΚΟΥΣΤΙΚΟΣ ΕΝΤΟΠΙΣΜΟΣ · MK-3</Text>
       <Text style={s.title} numberOfLines={1} adjustsFontSizeToFit>
         ΗΧΟΣΚΟΠΙΟ
       </Text>
       <Text style={s.lead}>
-        Στρέψε την κάμερα και θα σου δείξει αμέσως αν ο ήχος έρχεται από αριστερά, δεξιά ή μπροστά σου.
+        Σου δείχνει από πού έρχεται ο ήχος και τι ήχος είναι. Όσο στρίβεις, κλειδώνει τον στόχο σε σταθερό σημείο του
+        χώρου, ακόμα κι αν είναι πίσω σου.
       </Text>
       <View style={s.proc}>
         <Text style={s.procHead}>ΔΙΑΔΙΚΑΣΙΑ</Text>
         {[
           'Κράτα το κινητό όρθιο, με την κάμερα προς τα έξω.',
-          'Γύρνα προς τη μεριά που δείχνει το κόκκινο σημάδι.',
-          'Όταν γράψει ΜΠΡΟΣΤΑ ΣΟΥ και νιώσεις δόνηση, η πηγή είναι στο κέντρο.',
+          'Στρίψε λίγο δεξιά-αριστερά: έτσι καταλαβαίνει αν ο ήχος είναι μπροστά ή πίσω σου.',
+          'Ακολούθησε το κόκκινο σημάδι. Όταν γράψει ΜΠΡΟΣΤΑ ΣΟΥ και νιώσεις δόνηση, η πηγή είναι στο κέντρο.',
         ].map((t, i) => (
           <View key={i} style={s.step}>
             <Text style={s.stepNo}>0{i + 1}</Text>
@@ -93,15 +100,24 @@ function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
         </Text>
       )}
       <Text style={s.note}>
-        Ακούει από τα στερεοφωνικά μικρόφωνα του iPhone. Δεν ξεχωρίζει μπροστά από πίσω: αν δεν βλέπεις την πηγή,
-        γύρνα ανάποδα. Τίποτα δεν ηχογραφείται και τίποτα δεν φεύγει από το κινητό.
+        Ακούει από τα στερεοφωνικά μικρόφωνα του iPhone και χρησιμοποιεί το γυροσκόπιο. Τίποτα δεν ηχογραφείται και
+        τίποτα δεν φεύγει από το κινητό.
       </Text>
     </View>
   );
 }
 
 // ---------- scope ----------
-type Reading = { angle: number; conf: number; level: number };
+type Ui = {
+  delta: number; // degrees from where the camera points to the source (− left, + right)
+  heard: boolean;
+  conf: number;
+  level: number;
+  fixed: boolean; // target pinned in the room
+  ambiguous: boolean; // front/back not settled yet
+  heading: number; // relative to start
+  sound: string | null;
+};
 
 function Scope() {
   useKeepAwake();
@@ -110,14 +126,48 @@ function Scope() {
   const [error, setError] = useState<string | null>(null);
   const [band, setBand] = useState(0);
   const [flip, setFlip] = useState(false);
-  const [r, setR] = useState<Reading>({ angle: 0, conf: 0, level: -90 });
+  const [ui, setUi] = useState<Ui>({ delta: 0, heard: false, conf: 0, level: -90, fixed: false, ambiguous: true, heading: 0, sound: null });
 
-  const angleAnim = useRef(new Animated.Value(0)).current;
-  const smooth = useRef({ angle: 0, conf: 0, locked: false });
+  const cx = W / 2;
+  const f = H / 2 / Math.tan(((LONG_FOV / 2) * Math.PI) / 180);
+  const halfFov = (Math.atan(cx / f) * 180) / Math.PI;
+
+  // live values (no re-render)
+  const fusion = useRef(new BearingFusion()).current;
+  const pose = useRef<Pose | null>(null);
+  const h0 = useRef<number | null>(null);
+  const inst = useRef({ angle: 0, conf: 0, level: -90 });
+  const target = useRef<{ az: number; ambiguous: boolean } | null>(null);
+  const sound = useRef<{ id: string; at: number } | null>(null);
+  const locked = useRef(false);
+  const wasFixed = useRef(false);
   const flipRef = useRef(flip);
   flipRef.current = flip;
 
-  // Microphones on while the app is in front.
+  const beamX = useRef(new Animated.Value(0)).current;
+  const tapeX = useRef(new Animated.Value(0)).current;
+  const markX = useRef(new Animated.Value(0)).current;
+
+  /** Degrees from the camera's aim to the source: fixed-in-room when we have it, else the instant reading. */
+  const currentDelta = () => {
+    const p = pose.current;
+    if (target.current && p) return wrap180(target.current.az - p.heading);
+    return inst.current.angle;
+  };
+
+  const place = () => {
+    const d = currentDelta();
+    const clampD = Math.max(-80, Math.min(80, d));
+    beamX.setValue(Math.max(-cx - 60, Math.min(cx + 60, f * Math.tan((clampD * Math.PI) / 180))));
+    markX.setValue(Math.max(-cx + 10, Math.min(cx - 10, d * PPD)));
+    const p = pose.current;
+    if (p) {
+      if (h0.current === null) h0.current = p.heading;
+      tapeX.setValue(-(wrap180(p.heading - h0.current) + 360) * PPD);
+    }
+  };
+
+  // Microphones and sensors on while the app is in front.
   useEffect(() => {
     let alive = true;
     const start = () =>
@@ -138,49 +188,93 @@ function Scope() {
 
   useEffect(() => {
     StereoDirection.setBand(BANDS[band].lo, BANDS[band].hi);
-  }, [band]);
+    fusion.reset();
+    target.current = null;
+  }, [band, fusion]);
 
   useEffect(() => {
-    const sub = StereoDirection.addListener('onDirection', (e) => {
-      const m = smooth.current;
-      const a = flipRef.current ? -e.angle : e.angle;
-      // Follow quickly when the sound is clear, hold still when it is not.
-      m.angle += (a - m.angle) * (0.12 + 0.5 * e.confidence);
-      m.conf += (e.confidence - m.conf) * 0.3;
-      Animated.timing(angleAnim, { toValue: m.angle, duration: 70, useNativeDriver: true }).start();
-      const locked = m.conf > 0.35 && Math.abs(m.angle) < AHEAD;
-      if (locked && !m.locked) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      m.locked = locked;
-      setR({ angle: m.angle, conf: m.conf, level: e.level });
-    });
-    return () => sub.remove();
-  }, [angleAnim]);
+    const subs = [
+      StereoDirection.addListener('onMotion', (p) => {
+        pose.current = p;
+        place();
+      }),
+      StereoDirection.addListener('onDirection', (e) => {
+        const a = flipRef.current ? -e.angle : e.angle;
+        const m = inst.current;
+        // Follow quickly when the sound is clear, hold still when it is not.
+        m.angle += (a - m.angle) * (0.12 + 0.5 * e.confidence);
+        m.conf += (e.confidence - m.conf) * 0.3;
+        m.level = e.level;
 
-  // Camera geometry: where an angle lands on screen.
-  const cx = W / 2;
-  const f = H / 2 / Math.tan(((LONG_FOV / 2) * Math.PI) / 180);
-  const halfFov = (Math.atan(cx / f) * 180) / Math.PI;
-  const steps = [-89, -75, -60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60, 75, 89];
-  const imgX = angleAnim.interpolate({
-    inputRange: steps,
-    outputRange: steps.map((d) => Math.max(-cx - 80, Math.min(cx + 80, f * Math.tan((d * Math.PI) / 180)))),
-    extrapolate: 'clamp',
-  });
-  const stripW = W - 40;
-  const stripX = angleAnim.interpolate({ inputRange: [-90, 90], outputRange: [-stripW / 2, stripW / 2], extrapolate: 'clamp' });
+        if (e.poseValid) {
+          pose.current = { heading: e.heading, pitch: e.pitch, axisX: e.axisX, axisY: e.axisY };
+          // (the hidden flip only corrects iPhones that give left and right swapped)
+          fusion.add(a, e.axisX, e.axisY, e.confidence, e.heading);
+          const est = fusion.estimate();
+          target.current =
+            est && est.strength > MIN_STRENGTH ? { az: pickTarget(est, e.heading), ambiguous: est.ambiguous } : null;
+        }
 
-  const heard = r.conf > 0.15;
-  const ahead = heard && Math.abs(r.angle) < AHEAD;
-  const onImage = heard && Math.abs(r.angle) < halfFov - 2;
-  const deg = Math.round(Math.abs(r.angle));
+        const fixedNow = !!target.current && !target.current.ambiguous;
+        if (fixedNow && !wasFixed.current) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        wasFixed.current = fixedNow;
+
+        const d = currentDelta();
+        const isLocked = m.conf > 0.35 && Math.abs(d) < AHEAD;
+        if (isLocked && !locked.current) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        locked.current = isLocked;
+        place();
+      }),
+      StereoDirection.addListener('onSound', (e) => {
+        if (e.confidence >= 0.5 && e.id !== 'silence') sound.current = { id: e.id, at: Date.now() };
+      }),
+    ];
+    return () => subs.forEach((x) => x.remove());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [W, H]);
+
+  // Text on screen: 10 times a second is plenty.
+  useEffect(() => {
+    const t = setInterval(() => {
+      const m = inst.current;
+      const snd = sound.current && Date.now() - sound.current.at < 3000 ? soundName(sound.current.id) : null;
+      const p = pose.current;
+      setUi({
+        delta: currentDelta(),
+        heard: m.conf > 0.15 || !!target.current,
+        conf: m.conf,
+        level: m.level,
+        fixed: !!target.current,
+        ambiguous: target.current ? target.current.ambiguous : true,
+        heading: p && h0.current !== null ? wrap180(p.heading - h0.current) : 0,
+        sound: snd,
+      });
+    }, 100);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---------- derived ----------
+  const { delta, heard, fixed, ambiguous } = ui;
+  const deg = Math.round(Math.abs(delta));
+  const ahead = heard && Math.abs(delta) < AHEAD;
+  const behind = fixed && !ambiguous && Math.abs(delta) > 100;
+  const onImage = heard && Math.abs(delta) < halfFov - 2;
   const cue = !heard
     ? 'ΑΝΑΜΟΝΗ ΗΧΟΥ'
     : ahead
       ? '● ΜΠΡΟΣΤΑ ΣΟΥ'
-      : r.angle < 0
-        ? `◀ ΑΡΙΣΤΕΡΑ ${deg}°`
-        : `ΔΕΞΙΑ ${deg}° ▶`;
+      : behind
+        ? `ΠΙΣΩ ΣΟΥ · ΣΤΡΙΨΕ ${deg}° ${delta < 0 ? '◀' : '▶'}`
+        : delta < 0
+          ? `◀ ΑΡΙΣΤΕΡΑ ${deg}°`
+          : `ΔΕΞΙΑ ${deg}° ▶`;
   const cueColor = !heard ? HUD2 : ahead ? RED : AMB;
+  const sub = !heard
+    ? ''
+    : fixed && !ambiguous
+      ? 'ΣΤΟΧΟΣ ΚΛΕΙΔΩΜΕΝΟΣ ΣΤΟ ΧΩΡΟ'
+      : 'ΣΤΡΙΨΕ ΛΙΓΟ ΓΙΑ ΜΠΡΟΣ / ΠΙΣΩ';
   const status = error
     ? 'ΣΦΑΛΜΑ ΜΙΚΡΟΦΩΝΟΥ'
     : !info
@@ -188,7 +282,26 @@ function Scope() {
       : info.stereo
         ? 'ΣΤΕΡΕΟ ●'
         : 'ΜΟΝΟ · ΔΕΝ ΥΠΟΣΤΗΡΙΖΕΤΑΙ';
-  const levelPct = Math.max(0, Math.min(1, (r.level + 90) / 70));
+  const levelPct = Math.max(0, Math.min(1, (ui.level + 90) / 70));
+  const frameTop = 110;
+  const frameBottom = H - 200;
+
+  // compass tape: ticks from −360° to +360° every 10°, slid so the heading sits in the middle
+  const ticks = useMemo(
+    () =>
+      Array.from({ length: 73 }, (_, i) => {
+        const d = -360 + i * 10;
+        const n = ((d % 360) + 360) % 360;
+        const major = n % 30 === 0;
+        return (
+          <View key={d} style={[s.tickWrap, { left: (d + 360) * PPD - 20 }]}>
+            <View style={[s.tick, { height: major ? 14 : 8, opacity: major ? 1 : 0.55 }]} />
+            {major && <Text style={s.tickLabel}>{String(n).padStart(3, '0')}</Text>}
+          </View>
+        );
+      }),
+    [],
+  );
 
   return (
     <View style={s.fill}>
@@ -196,8 +309,7 @@ function Scope() {
       <CameraView style={StyleSheet.absoluteFill} facing="back" mode="picture" mute />
       <View style={[StyleSheet.absoluteFill, s.tint]} pointerEvents="none" />
 
-      {/* frame corners */}
-      <Corners x0={14} y0={110} x1={W - 14} y1={H - 190} />
+      <Corners x0={14} y0={frameTop} x1={W - 14} y1={frameBottom} />
 
       {/* reticle */}
       <View pointerEvents="none" style={[s.abs, { left: cx - 60, top: H / 2 - 60, width: 120, height: 120 }]}>
@@ -208,24 +320,23 @@ function Scope() {
         <View style={[s.dot, { backgroundColor: ahead ? RED : HUD }]} />
       </View>
 
-      {/* target brackets on the image */}
+      {/* bearing beam + brackets, pinned to the source's direction */}
       {onImage && (
         <Animated.View
           pointerEvents="none"
-          style={[
-            s.abs,
-            { left: cx - 34, top: H / 2 - 34, width: 68, height: 68, opacity: 0.4 + 0.6 * r.conf },
-            { transform: [{ translateX: imgX }] },
-          ]}
+          style={[s.abs, { left: cx - 34, top: frameTop, width: 68, height: frameBottom - frameTop, opacity: 0.45 + 0.55 * Math.min(1, ui.conf + (fixed ? 0.4 : 0)) }, { transform: [{ translateX: beamX }] }]}
         >
-          <Brackets size={68} color={RED} />
+          <View style={[s.beam, { borderStyle: fixed && !ambiguous ? 'solid' : 'dashed' }]} />
+          <View style={{ position: 'absolute', left: 0, top: H / 2 - frameTop - 34 }}>
+            <Brackets size={68} color={RED} />
+          </View>
         </Animated.View>
       )}
 
-      {/* off-screen arrow */}
+      {/* turn arrows */}
       {heard && !onImage && (
-        <View style={[s.abs, s.edge, r.angle < 0 ? { left: 18 } : { right: 18 }, { top: H / 2 - 30 }]}>
-          <Text style={s.edgeArrow}>{r.angle < 0 ? '◀◀' : '▶▶'}</Text>
+        <View style={[s.abs, s.edge, delta < 0 ? { left: 18 } : { right: 18 }, { top: H / 2 - 34 }]}>
+          <Text style={s.edgeArrow}>{delta < 0 ? '◀◀' : '▶▶'}</Text>
           <Text style={s.edgeDeg}>{deg}°</Text>
         </View>
       )}
@@ -241,27 +352,28 @@ function Scope() {
         </Pressable>
       </View>
 
+      {/* what the sound is */}
+      {ui.sound && (
+        <View style={[s.abs, { left: 0, right: 0, top: frameTop + 14, alignItems: 'center' }]} pointerEvents="none">
+          <Text style={s.soundTag}>ΗΧΟΣ: {ui.sound}</Text>
+        </View>
+      )}
+
       {/* big cue */}
-      <View style={[s.abs, { left: 0, right: 0, top: H / 2 + 76, alignItems: 'center' }]} pointerEvents="none">
+      <View style={[s.abs, { left: 0, right: 0, top: H / 2 + 76, alignItems: 'center', gap: 6 }]} pointerEvents="none">
         <Text style={[s.cue, { color: cueColor, borderColor: cueColor }]}>{cue}</Text>
+        {!!sub && <Text style={[s.subCue, { color: fixed && !ambiguous ? HUD : AMB }]}>{sub}</Text>}
       </View>
 
-      {/* bottom: bearing strip, level, band */}
+      {/* bottom: compass tape, level, band */}
       <View style={s.bottom}>
-        <View style={{ width: stripW, height: 46 }}>
-          {Array.from({ length: 13 }, (_, i) => {
-            const d = -90 + i * 15;
-            const major = d % 45 === 0;
-            return (
-              <View key={d} style={[s.tickWrap, { left: ((d + 90) / 180) * stripW - 20 }]}>
-                <View style={[s.tick, { height: major ? 14 : 8, opacity: major ? 1 : 0.6 }]} />
-                {major && <Text style={s.tickLabel}>{d === 0 ? '0' : d < 0 ? `Α${-d}` : `Δ${d}`}</Text>}
-              </View>
-            );
-          })}
-          <Animated.View
-            style={[s.marker, { left: stripW / 2 - 8, opacity: heard ? 1 : 0.25 }, { transform: [{ translateX: stripX }] }]}
-          />
+        <View style={{ width: W, height: 48, overflow: 'hidden' }}>
+          <Animated.View style={[s.tape, { left: cx, width: 720 * PPD }, { transform: [{ translateX: tapeX }] }]}>{ticks}</Animated.View>
+          <View style={[s.pointer, { left: cx - 7 }]} />
+          {heard && (
+            <Animated.View style={[s.marker, { left: cx - 8, borderTopColor: fixed && !ambiguous ? RED : AMB }, { transform: [{ translateX: markX }] }]} />
+          )}
+          <Text style={[s.az, { left: 12 }]}>ΑΖ {String(Math.round(((ui.heading % 360) + 360) % 360)).padStart(3, '0')}°</Text>
         </View>
         <View style={s.levelRow}>
           <View style={s.levelTrack}>
@@ -318,6 +430,7 @@ const s = StyleSheet.create({
   corner: { borderColor: HUD2 },
   line: { position: 'absolute', backgroundColor: HUD },
   dot: { position: 'absolute', left: 56, top: 56, width: 8, height: 8, borderRadius: 4 },
+  beam: { position: 'absolute', left: 33, top: 0, bottom: 0, width: 0, borderLeftWidth: 2, borderColor: RED, opacity: 0.7 },
   edge: { alignItems: 'center', backgroundColor: 'rgba(5,8,4,0.8)', borderWidth: 1, borderColor: RED, paddingHorizontal: 10, paddingVertical: 6 },
   edgeArrow: { color: RED, fontFamily: MONO, fontSize: 26, fontWeight: '700' },
   edgeDeg: { color: RED, fontFamily: MONO, fontSize: 14, fontWeight: '700' },
@@ -338,6 +451,17 @@ const s = StyleSheet.create({
   },
   brand: { color: HUD, fontFamily: MONO, fontSize: 20, fontWeight: '800', letterSpacing: 2 },
   status: { fontFamily: MONO, fontSize: 12, fontWeight: '700', letterSpacing: 1 },
+  soundTag: {
+    color: '#071005',
+    backgroundColor: HUD,
+    fontFamily: MONO,
+    fontSize: 15,
+    fontWeight: '800',
+    letterSpacing: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    overflow: 'hidden',
+  },
   cue: {
     fontFamily: MONO,
     fontSize: 22,
@@ -349,12 +473,13 @@ const s = StyleSheet.create({
     backgroundColor: 'rgba(5,8,4,0.82)',
     overflow: 'hidden',
   },
+  subCue: { fontFamily: MONO, fontSize: 11, fontWeight: '700', letterSpacing: 1.5, backgroundColor: 'rgba(5,8,4,0.7)', paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
   bottom: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    paddingTop: 14,
+    paddingTop: 12,
     paddingBottom: 38,
     alignItems: 'center',
     gap: 12,
@@ -362,9 +487,22 @@ const s = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: HUD2,
   },
+  tape: { position: 'absolute', top: 14, height: 34 },
   tickWrap: { position: 'absolute', top: 0, width: 40, alignItems: 'center' },
   tick: { width: 2, backgroundColor: HUD },
-  tickLabel: { color: HUD2, fontFamily: MONO, fontSize: 11, marginTop: 4 },
+  tickLabel: { color: HUD2, fontFamily: MONO, fontSize: 10, marginTop: 3 },
+  pointer: {
+    position: 'absolute',
+    top: 0,
+    width: 0,
+    height: 0,
+    borderLeftWidth: 7,
+    borderRightWidth: 7,
+    borderTopWidth: 10,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderTopColor: HUD,
+  },
   marker: {
     position: 'absolute',
     top: 0,
@@ -375,8 +513,8 @@ const s = StyleSheet.create({
     borderTopWidth: 14,
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
-    borderTopColor: RED,
   },
+  az: { position: 'absolute', top: 0, color: HUD, fontFamily: MONO, fontSize: 11, fontWeight: '700' },
   levelRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, width: '100%' },
   levelTrack: { flex: 1, height: 8, backgroundColor: HUD3 },
   levelFill: { height: 8, backgroundColor: HUD },
