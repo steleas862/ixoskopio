@@ -1,5 +1,5 @@
 // Ηχοσκόπιο: offline cache. Online it always fetches the latest version; offline it serves the saved copy.
-const CACHE = 'ixoskopio-v2';
+const CACHE = 'ixoskopio-v3';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   'fonts/jetbrains-mono-latin-400-normal.woff2', 'fonts/jetbrains-mono-greek-400-normal.woff2',
   'fonts/jetbrains-mono-latin-700-normal.woff2', 'fonts/jetbrains-mono-greek-700-normal.woff2',
