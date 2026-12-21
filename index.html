@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#07090c">
+<meta name="theme-color" content="#070906">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
@@ -11,11 +11,19 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
+<link rel="preload" href="fonts/jetbrains-mono-greek-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/fira-sans-extra-condensed-greek-800-normal.woff2" as="font" type="font/woff2" crossorigin>
 <title>Ηχοσκόπιο</title>
 <style>
-:root{--panel:rgba(10,12,16,.78);--ink:#f4f6f8;--mute:#a7b0ba;--hot:#ff5a1f;--cold:#3d8bff;--line:rgba(255,255,255,.14)}
+@font-face{font-family:JBM;font-weight:400;font-display:swap;src:url(fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+2000-206F,U+2212}
+@font-face{font-family:JBM;font-weight:400;font-display:swap;src:url(fonts/jetbrains-mono-greek-400-normal.woff2) format("woff2");unicode-range:U+0370-03FF}
+@font-face{font-family:JBM;font-weight:700;font-display:swap;src:url(fonts/jetbrains-mono-latin-700-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+2000-206F,U+2212}
+@font-face{font-family:JBM;font-weight:700;font-display:swap;src:url(fonts/jetbrains-mono-greek-700-normal.woff2) format("woff2");unicode-range:U+0370-03FF}
+@font-face{font-family:FSC;font-weight:800;font-display:swap;src:url(fonts/fira-sans-extra-condensed-latin-800-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+2000-206F}
+@font-face{font-family:FSC;font-weight:800;font-display:swap;src:url(fonts/fira-sans-extra-condensed-greek-800-normal.woff2) format("woff2");unicode-range:U+0370-03FF}
+:root{--bg:#070906;--hud:#8ef25e;--hud2:rgba(142,242,94,.55);--hud3:rgba(142,242,94,.22);--amb:#ffb21a;--red:#ff3d2e;--ink:#e8eee2;--mute:#97a38e;--panel:rgba(6,9,5,.88);--mono:JBM,ui-monospace,Menlo,monospace;--cond:FSC,"Arial Narrow",sans-serif}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%;background:#07090c;color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
 button,input{font:inherit;color:inherit}
 [hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -24,99 +32,128 @@ button,input{font:inherit;color:inherit}
 <body>
 
 <style>
-#cam,#heat{position:fixed;inset:0;width:100%;height:100%}
-#cam{object-fit:cover;background:radial-gradient(circle at 50% 40%,#1a2230,#07090c 70%)}
+#cam,#fx,#heat{position:fixed;inset:0;width:100%;height:100%}
+#cam{object-fit:cover;background:#0b0f09;filter:grayscale(1) contrast(1.18) brightness(.78)}
+#cam.color{filter:none}
+#fx{pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.16) 0 1px,transparent 1px 3px),radial-gradient(ellipse at 50% 45%,transparent 55%,rgba(0,0,0,.6) 100%)}
 #heat{pointer-events:none}
-#top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 10px) 16px 18px;display:flex;gap:12px;align-items:baseline;background:linear-gradient(rgba(0,0,0,.65),rgba(0,0,0,0))}
-#top b{font-size:19px;font-weight:800;letter-spacing:-.01em}
-#status{flex:1;font-size:13px;color:#e3e8ed;text-align:right;text-wrap:balance}
-#ret{position:fixed;left:50%;top:50%;width:46px;height:46px;margin:-23px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.45),inset 0 0 0 1px rgba(0,0,0,.45);pointer-events:none;transition:border-color .15s}
-#ret::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:currentColor;border-radius:50%}
+#top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 8px) 14px 8px;display:flex;align-items:center;gap:10px;background:linear-gradient(rgba(4,6,3,.9),rgba(4,6,3,.55));border-bottom:1px solid var(--hud3)}
+#top b{font:800 20px/1 var(--cond);letter-spacing:.06em;color:var(--hud)}
+#top i{font:400 10px/1 var(--mono);color:var(--hud2);font-style:normal;border:1px solid var(--hud3);padding:3px 5px}
+#status{flex:1;display:flex;align-items:center;justify-content:flex-end;gap:7px;font:700 11px/1.25 var(--mono);letter-spacing:.04em;color:var(--hud);text-align:right}
+#status::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:currentColor;animation:blink 1.1s steps(2) infinite}
+#status.warn{color:var(--amb)}#status.lock{color:var(--red)}
+@keyframes blink{50%{opacity:.15}}
 </style>
 <video id="cam" playsinline muted autoplay></video>
+<div id="fx"></div>
 <canvas id="heat"></canvas>
-<div id="ret" hidden></div>
-<header id="top"><b>Ηχοσκόπιο</b><span id="status"></span></header>
+<header id="top"><b>ΗΧΟΣΚΟΠΙΟ</b><i>MK-1</i><span id="status">ΑΝΑΜΟΝΗ</span></header>
 
 <style>
-#panel{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);background:var(--panel);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-top:1px solid var(--line);display:grid;gap:10px}
-.row{display:flex;align-items:center;gap:14px}
-.row>div:first-child{flex:none}
-#lvl{font-size:40px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-.lab{font-size:12px;color:var(--mute)}
-#trend{margin-left:auto;text-align:right;font-weight:700;font-size:15px}
-#freq{font-size:13px;color:#dfe5ea}
-.bar{position:relative;height:10px;border-radius:5px;background:rgba(255,255,255,.12);overflow:hidden}
-#fill{position:absolute;inset:0 auto 0 0;width:0;background:linear-gradient(90deg,var(--cold),#ffd23f 60%,var(--hot));border-radius:5px}
-#pk{position:absolute;top:0;bottom:0;width:3px;margin-left:-1px;background:#fff;left:0}
-#spec{width:100%;height:42px;display:block}
-.chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:0 16px}
-.chips::-webkit-scrollbar{display:none}
-.chip{flex:none;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:rgba(255,255,255,.06);font-size:14px;font-weight:600}
-.chip[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:#fff}
-.btn{min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.08);font-weight:700;font-size:15px}
-.btn:focus-visible,.chip:focus-visible{outline:2px solid #fff;outline-offset:2px}
-#con{flex:1;accent-color:var(--hot);height:44px}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);background:var(--panel);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-top:1px solid var(--hud2);display:grid;gap:9px;font-family:var(--mono)}
+.rd{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1.3fr);gap:8px}
+.cell{border:1px solid var(--hud3);padding:6px 8px 7px;position:relative;display:grid;align-content:space-between;gap:2px}
+.cell::before,.cell::after{content:"";position:absolute;width:6px;height:6px;border-color:var(--hud);border-style:solid}
+.cell::before{top:-1px;left:-1px;border-width:1px 0 0 1px}.cell::after{bottom:-1px;right:-1px;border-width:0 1px 1px 0}
+.k{font-size:10px;letter-spacing:.12em;color:var(--hud2)}
+.cell b{font-weight:700;color:var(--hud);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lvl{font-size:30px;line-height:1}
+.sm{font-size:15px;line-height:1.2}
+.meter{position:relative;height:12px;background:var(--hud3);-webkit-mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 5px 7px);mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 5px 7px)}
+#fill{position:absolute;inset:0 auto 0 0;width:0;background:linear-gradient(90deg,var(--hud) 0 55%,var(--amb) 75%,var(--red))}
+#pk{position:absolute;top:0;bottom:0;width:5px;background:#fff;left:0}
+#spec{width:100%;height:38px;display:block;border-bottom:1px solid var(--hud3)}
+.seg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--hud2)}
+.seg button{min-height:42px;border:0;border-left:1px solid var(--hud3);background:transparent;color:var(--hud);font:700 12px/1.1 var(--mono);letter-spacing:.04em;padding:4px 2px}
+.seg button:first-child{border-left:0}
+.seg button[aria-pressed=true]{background:var(--hud);color:#071005}
+.ctl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.ctl button{min-height:44px;border:1px solid var(--hud2);background:transparent;color:var(--hud);font:700 12px/1.1 var(--mono);letter-spacing:.06em}
+.ctl button[aria-pressed=true]{border-color:var(--amb);color:var(--amb);background:rgba(255,178,26,.1)}
+.sl{display:flex;align-items:center;gap:10px}
+#con{flex:1;accent-color:var(--hud);height:36px}
+button:focus-visible{outline:2px solid var(--amb);outline-offset:2px}
 </style>
 <section id="panel" hidden>
-  <div class="row">
-    <div><div id="lvl">0</div><div class="lab">σχετική ένταση</div></div>
-    <div><div id="freq">—</div><div class="lab">κυρίαρχη συχνότητα</div></div>
-    <div id="trend">—</div>
+  <div class="rd">
+    <div class="cell"><span class="k">ΣΤΑΘΜΗ</span><b id="lvl">000</b></div>
+    <div class="cell"><span class="k">ΣΥΧΝΟΤΗΤΑ</span><b id="freq" class="sm">—</b></div>
+    <div class="cell"><span class="k">ΤΑΣΗ</span><b id="trend" class="sm">—</b></div>
   </div>
-  <div class="bar"><div id="fill"></div><div id="pk"></div></div>
+  <div class="meter"><div id="fill"></div><div id="pk"></div></div>
   <canvas id="spec"></canvas>
-  <div class="chips" id="bands"></div>
-  <div class="row">
-    <button class="btn" id="clr">Καθαρισμός</button>
-    <button class="btn" id="frz" aria-pressed="false">Πάγωμα</button>
-    <label class="lab" for="con">Αντίθεση</label>
-    <input id="con" type="range" min="4" max="24" step="1" value="16">
+  <div class="seg" id="bands"></div>
+  <div class="ctl">
+    <button id="clr">ΚΑΘΑΡΙΣΜΟΣ</button>
+    <button id="frz" aria-pressed="false">ΠΑΓΩΜΑ</button>
+    <button id="img" aria-pressed="false">ΕΙΚ: ΜΟΝΟ</button>
   </div>
+  <div class="sl"><label class="k" for="con">ΑΝΤΙΘΕΣΗ</label><input id="con" type="range" min="4" max="24" step="1" value="16"></div>
 </section>
 
 <style>
-#intro{position:fixed;inset:0;overflow-y:auto;background:#07090c;padding:calc(env(safe-area-inset-top) + 24px) 22px calc(env(safe-area-inset-bottom) + 28px);display:flex;flex-direction:column;gap:18px}
+#intro{position:fixed;inset:0;overflow-y:auto;background:radial-gradient(ellipse at 50% 0%,#14200f,var(--bg) 60%);padding:calc(env(safe-area-inset-top) + 14px) 20px calc(env(safe-area-inset-bottom) + 28px);display:flex;flex-direction:column;gap:16px}
 #intro>*{flex:none}
+.haz{height:8px;margin:0 -20px;background:repeating-linear-gradient(-45deg,var(--amb) 0 10px,#111 10px 20px)}
 #intro svg{width:100%;max-width:420px;height:auto;margin:0 auto;display:block}
-#intro h1{margin:0;font-size:42px;line-height:1.05;letter-spacing:-.02em}
-#intro p{margin:0;color:#cfd6dd;max-width:34em}
-#intro ol{margin:0;padding-left:1.3em;display:grid;gap:8px;color:#e9edf1}
-#intro li::marker{color:var(--hot);font-weight:800}
-#go{min-height:56px;border:0;border-radius:16px;background:var(--hot);color:#fff;font-size:18px;font-weight:800;max-width:420px;width:100%}
-#go:focus-visible{outline:3px solid #fff;outline-offset:3px}
-#err{color:#ffb199;font-size:14px}
-.note{font-size:13px;color:var(--mute)!important}
-.inst{border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:14px;background:rgba(255,255,255,.04)}
+.sweep{transform-origin:200px 120px;animation:spin 3.2s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.cls{font:700 11px/1 var(--mono);letter-spacing:.14em;color:var(--hud2)}
+#intro h1{margin:-6px 0 0;font:800 64px/.95 var(--cond);letter-spacing:.04em;color:var(--hud);-webkit-mask:linear-gradient(#000 0 56%,transparent 56% 61%,#000 61%);mask:linear-gradient(#000 0 56%,transparent 56% 61%,#000 61%)}
+#intro p{margin:0;color:#d4dccd;max-width:34em}
+.proc{border:1px solid var(--hud3);padding:12px 14px;display:grid;gap:10px}
+.ph{font:700 11px var(--mono);letter-spacing:.14em;color:var(--amb)}
+.proc ol{margin:0;padding:0;list-style:none;display:grid;gap:10px;counter-reset:s}
+.proc li{display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;align-items:start;counter-increment:s}
+.proc li::before{content:"0" counter(s);font:700 12px/24px var(--mono);text-align:center;border:1px solid var(--hud2);color:var(--hud)}
+#go{min-height:58px;border:0;background:var(--hud);color:#071005;font:800 22px/1 var(--cond);letter-spacing:.12em;max-width:420px;width:100%;clip-path:polygon(12px 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%,0 12px)}
+#go:focus-visible{outline:3px solid var(--amb);outline-offset:3px}
+#err{color:#ffb4a8;font-size:14px}
+.inst{border:1px dashed var(--hud2);padding:12px 14px;font-size:14px}
+.inst b{font-family:var(--mono);font-size:12px;letter-spacing:.06em;color:var(--hud)}
+.note{font-size:12.5px;color:var(--mute)!important}
 </style>
 <section id="intro">
-  <svg viewBox="0 0 400 220" aria-hidden="true">
+  <div class="haz"></div>
+  <svg viewBox="0 0 400 240" aria-hidden="true">
     <defs>
-      <radialGradient id="hg" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ff3b2f" stop-opacity=".95"/><stop offset=".45" stop-color="#ff9a1f" stop-opacity=".6"/><stop offset=".8" stop-color="#ffd23f" stop-opacity=".18"/><stop offset="1" stop-color="#ffd23f" stop-opacity="0"/></radialGradient>
-      <radialGradient id="cg" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#3d8bff" stop-opacity=".45"/><stop offset="1" stop-color="#3d8bff" stop-opacity="0"/></radialGradient>
+      <radialGradient id="ib" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff6c8"/><stop offset=".25" stop-color="#ffc21a" stop-opacity=".95"/><stop offset=".5" stop-color="#ff5a1f" stop-opacity=".6"/><stop offset=".78" stop-color="#9a1080" stop-opacity=".25"/><stop offset="1" stop-color="#3a0060" stop-opacity="0"/></radialGradient>
+      <linearGradient id="sw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8ef25e" stop-opacity="0"/><stop offset="1" stop-color="#8ef25e" stop-opacity=".45"/></linearGradient>
     </defs>
-    <rect x="20" y="10" width="360" height="200" rx="18" fill="#10151d" stroke="#273041"/>
-    <g stroke="#273041"><path d="M20 160h360M80 160l-40 50M320 160l40 50M200 160v50"/></g>
-    <ellipse cx="90" cy="120" rx="70" ry="50" fill="url(#cg)"/>
-    <ellipse cx="320" cy="90" rx="60" ry="45" fill="url(#cg)"/>
-    <circle cx="250" cy="95" r="70" fill="url(#hg)"/>
-    <g fill="none" stroke="#ff5a1f" stroke-width="2.5"><path d="M286 70a40 40 0 0 1 0 50" opacity=".9"/><path d="M298 58a58 58 0 0 1 0 74" opacity=".6"/><path d="M310 46a76 76 0 0 1 0 98" opacity=".35"/></g>
-    <rect x="236" y="84" width="28" height="22" rx="4" fill="#cfd6dd"/><circle cx="250" cy="95" r="6" fill="#10151d"/>
-    <circle cx="250" cy="95" r="30" fill="none" stroke="#fff" stroke-width="3"/>
-    <circle cx="200" cy="110" r="16" fill="none" stroke="#fff" stroke-width="2" opacity=".8"/>
+    <g fill="none" stroke="#8ef25e">
+      <path d="M8 26V8h18M374 8h18v18M392 214v18h-18M26 232H8v-18" stroke-width="2"/>
+      <circle cx="200" cy="120" r="100" stroke-opacity=".25" stroke-width="10" stroke-dasharray="1 16.45"/>
+      <circle cx="200" cy="120" r="94" stroke-opacity=".6"/>
+      <circle cx="200" cy="120" r="62" stroke-opacity=".3"/>
+      <circle cx="200" cy="120" r="30" stroke-opacity=".3"/>
+      <path d="M200 20v200M100 120h200" stroke-opacity=".22"/>
+    </g>
+    <path class="sweep" d="M200 120L294 120A94 94 0 0 0 266.5 53.5Z" fill="url(#sw)"/>
+    <circle cx="252" cy="78" r="48" fill="url(#ib)"/>
+    <g fill="none" stroke="#ff3d2e" stroke-width="2.5"><path d="M236 70v-8h8M260 62h8v8M268 86v8h-8M244 94h-8v-8"/></g>
+    <circle cx="252" cy="78" r="3" fill="#fff"/>
+    <g font-family="JBM,monospace" font-size="10" font-weight="700" fill="#8ef25e">
+      <text x="276" y="62" fill="#ff3d2e">ΣΤΟΧΟΣ</text><text x="276" y="74" fill-opacity=".7">ΑΖ 062 · +6.4dB</text>
+      <text x="20" y="226" fill-opacity=".6">ΑΚΟΥΣΤΙΚΟ ΣΚΟΠΕΥΤΡΟ</text><text x="380" y="226" text-anchor="end" fill-opacity=".6">ΣΑΡΩΣΗ 360°</text>
+    </g>
   </svg>
-  <h1>Ηχοσκόπιο</h1>
-  <p>Ανοίγει την κάμερα και ζωγραφίζει πάνω στην εικόνα από πού ακούγεται πιο δυνατά ένας ήχος: κόκκινο εκεί που είναι η πηγή, μπλε εκεί που είναι ήσυχα.</p>
-  <ol>
-    <li>Πάτα <b>Έναρξη</b> και δώσε άδεια για κάμερα, μικρόφωνο και κίνηση.</li>
-    <li>Κράτα το κινητό μπροστά σου και στρίψε <b>αργά</b> γύρω σου, σαν να βγάζεις πανοραμική.</li>
-    <li>Ο λευκός κύκλος δείχνει την πηγή. Αν είναι εκτός οθόνης, ένα βέλος δείχνει προς τα πού να γυρίσεις.</li>
-    <li>Για ακρίβεια, περπάτα προς τα εκεί: όσο πλησιάζεις γράφει <b>Ζεσταίνεσαι</b>.</li>
-  </ol>
-  <button id="go">Έναρξη</button>
+  <div class="cls">// ΑΚΟΥΣΤΙΚΟΣ ΕΝΤΟΠΙΣΜΟΣ ΠΗΓΗΣ · MK-1</div>
+  <h1>ΗΧΟΣΚΟΠΙΟ</h1>
+  <p>Ανοίγει την κάμερα και σημαδεύει πάνω στην εικόνα από πού έρχεται ο ήχος. Ό,τι είναι πιο δυνατό καίει σε λευκό-κίτρινο, ό,τι είναι ήσυχο σβήνει.</p>
+  <div class="proc">
+    <div class="ph">ΔΙΑΔΙΚΑΣΙΑ</div>
+    <ol>
+      <li><span>Πάτα <b>ΕΝΑΡΞΗ</b> και δώσε άδεια για κάμερα, μικρόφωνο και κίνηση.</span></li>
+      <li><span>Κράτα το κινητό μπροστά σου και στρίψε <b>αργά</b> γύρω σου, σαν πανοραμική.</span></li>
+      <li><span>Οι κόκκινες αγκύλες κλειδώνουν στον στόχο. Αν είναι εκτός οθόνης, το βέλος δείχνει πόσες μοίρες να στρίψεις.</span></li>
+      <li><span>Για ακρίβεια, κινήσου προς τα εκεί: όσο πλησιάζεις, η ΤΑΣΗ γράφει <b>ΖΕΣΤΟ</b>.</span></li>
+    </ol>
+  </div>
+  <button id="go">ΕΝΑΡΞΗ ΣΑΡΩΣΗΣ</button>
   <p id="err" role="alert"></p>
   <p id="inst" class="inst" hidden></p>
-  <p class="note">Το κινητό ακούει ουσιαστικά από ένα μικρόφωνο, γι’ αυτό βρίσκει την κατεύθυνση σαρώνοντας και όχι ακαριαία. Δουλεύει καλύτερα με σταθερούς ήχους (βουητό, σφύριγμα, μπιπ) και διάλεξε ζώνη συχνοτήτων για να αγνοεί τον υπόλοιπο θόρυβο. Τίποτα δεν ηχογραφείται και τίποτα δεν φεύγει από το κινητό.</p>
+  <p class="note">Το κινητό ακούει ουσιαστικά από ένα μικρόφωνο, γι’ αυτό βρίσκει την κατεύθυνση σαρώνοντας και όχι ακαριαία. Πιάνει καλύτερα σταθερούς ήχους (βουητό, σφύριγμα, μπιπ). Διάλεξε ΖΩΝΗ για να αγνοεί τον υπόλοιπο θόρυβο. Οι μοίρες μετράνε από εκεί που κοιτούσες όταν ξεκίνησες. Τίποτα δεν ηχογραφείται και τίποτα δεν φεύγει από το κινητό.</p>
 </section>
 
 <script>
@@ -126,24 +163,27 @@ const video = $('cam'), cv = $('heat'), ctx = cv.getContext('2d');
 const spec = $('spec'), sc = spec.getContext('2d');
 const low = document.createElement('canvas'), lx = low.getContext('2d');
 const D = Math.PI / 180, STEP = 5, PMAX = 70, HB = 360 / STEP, LOWF = 5;
+const HUD = '#8ef25e', AMB = '#ffb21a', RED = '#ff3d2e', MONO = 'JBM,ui-monospace,Menlo,monospace';
 const BANDS = {
-  all:  [80, 12000, 'Όλος ο ήχος'],
-  low:  [40, 400, 'Βουητό · μοτέρ'],
-  mid:  [400, 2500, 'Φωνές · χτυπήματα'],
-  high: [2500, 14000, 'Σφύριγμα · διαρροή · μπιπ']
+  all:  [80, 12000, 'ΟΛΑ'],
+  low:  [40, 400, 'ΒΟΥΗΤΟ'],
+  mid:  [400, 2500, 'ΦΩΝΗ'],
+  high: [2500, 14000, 'ΣΦΥΡΙΓΜΑ']
 };
-const STOPS = [[0, [40, 90, 255, .14]], [.35, [0, 200, 255, .26]], [.6, [255, 225, 40, .42]], [.8, [255, 130, 20, .56]], [1, [255, 35, 40, .74]]];
+// thermal "ironbow": quiet = faint violet, loud = white-hot
+const STOPS = [[0, [40, 0, 90, .10]], [.3, [120, 10, 150, .26]], [.55, [225, 40, 60, .44]], [.75, [255, 140, 10, .60]], [.9, [255, 215, 40, .74]], [1, [255, 250, 215, .86]]];
 
 let band = 'all', range = 12, FOV = 64 * D, frozen = false;
 let ac = null, an = null, fb = null, sr = 48000, camOK = false;
-let R = null, gotOri = false, scrAng = 0;
-let fast = -140, slow = -140, peak = -140, peakF = 0, peakDb = -200;
+let R = null, gotOri = false, scrAng = 0, h0 = null;
+let fast = -140, slow = -140, peak = -140;
 let hot = null, stats = { n: 0, mean: 0, max: -140, min: 0 };
-let W = 0, H = 0, dpr = 1, f = 500, panelH = 0;
+let W = 0, H = 0, dpr = 1, f = 500, panelH = 0, topH = 0;
 let lastUI = 0, lastHot = 0, lastDir = null, lastT = 0, started = 0, tooFast = 0;
 const bins = new Map(), hist = [];
 const key = (h, p) => h * 64 + p + 32;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const pad3 = n => String(Math.round(((n % 360) + 360) % 360) % 360).padStart(3, '0');
 
 if (!window.isSecureContext || !navigator.mediaDevices) {
   $('err').textContent = 'Άνοιξέ το από σύνδεσμο που ξεκινά με https:// στο Safari ή στο Chrome. Από αρχείο ή μέσα από άλλη εφαρμογή ο browser δεν δίνει κάμερα και μικρόφωνο.';
@@ -164,6 +204,8 @@ function screenAngle() {
   return ((screen.orientation && screen.orientation.angle) || 0) * D;
 }
 function dirOf(hd, pd) { const h = hd * D, p = pd * D; return [Math.cos(p) * Math.sin(h), Math.cos(p) * Math.cos(h), Math.sin(p)]; }
+const headOf = w => { let h = Math.atan2(w[0], w[1]) / D; return h < 0 ? h + 360 : h; };
+const view = () => [-R[2], -R[5], -R[8]];
 function proj(w) {
   const dx = R[0] * w[0] + R[3] * w[1] + R[6] * w[2];
   const dy = R[1] * w[0] + R[4] * w[1] + R[7] * w[2];
@@ -175,10 +217,10 @@ function proj(w) {
 
 // ---------- map ----------
 function sample(L) {
-  const vz = -R[8];
-  const p = Math.asin(clamp(vz, -1, 1)) / D;
+  const v = view();
+  const p = Math.asin(clamp(v[2], -1, 1)) / D;
   if (Math.abs(p) > PMAX) return;
-  let h = Math.atan2(-R[2], -R[5]) / D; if (h < 0) h += 360;
+  const h = headOf(v);
   const hi = Math.round(h / STEP) % HB, pi = Math.round(p / STEP);
   const k = key(hi, pi); const b = bins.get(k);
   if (!b) bins.set(k, { hi, pi, v: L, n: 1, w: dirOf(hi * STEP, pi * STEP) });
@@ -235,57 +277,102 @@ function drawHeat() {
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(low, 0, 0, cv.width, cv.height);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  drawHot();
+  drawHUD();
 }
-function tag(x, y, txt) {
-  ctx.font = '700 14px -apple-system,BlinkMacSystemFont,Roboto,sans-serif';
-  const w = ctx.measureText(txt).width + 20;
+function txt(s, x, y, col, size = 11, align = 'left') {
+  ctx.font = `700 ${size}px ${MONO}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.strokeText(s, x, y);
+  ctx.fillStyle = col; ctx.fillText(s, x, y);
+}
+function tag(x, y, s, col) {
+  ctx.font = `700 12px ${MONO}`;
+  const w = ctx.measureText(s).width + 16;
   x = clamp(x, w / 2 + 8, W - w / 2 - 8);
-  ctx.fillStyle = 'rgba(10,12,16,.82)';
-  ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - w / 2, y - 14, w, 28, 14) : ctx.rect(x - w / 2, y - 14, w, 28); ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, x, y + 1);
+  ctx.fillStyle = 'rgba(5,8,4,.85)'; ctx.fillRect(x - w / 2, y - 12, w, 24);
+  ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(x - w / 2 + .5, y - 11.5, w - 1, 23);
+  ctx.fillStyle = col; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y + 1);
 }
-function drawHot() {
-  if (!hot || !R) return;
+function corners(x0, y0, x1, y1, len, col, lw) {
+  ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath();
+  ctx.moveTo(x0, y0 + len); ctx.lineTo(x0, y0); ctx.lineTo(x0 + len, y0);
+  ctx.moveTo(x1 - len, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + len);
+  ctx.moveTo(x1, y1 - len); ctx.lineTo(x1, y1); ctx.lineTo(x1 - len, y1);
+  ctx.moveTo(x0 + len, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - len);
+  ctx.stroke();
+}
+function drawHUD() {
+  const cx = W / 2, cy = H / 2, visB = H - panelH;
+  // frame
+  ctx.globalAlpha = .7; corners(12, topH + 54, W - 12, visB - 12, 22, HUD, 2); ctx.globalAlpha = 1;
+  // reticle
+  ctx.strokeStyle = HUD; ctx.lineWidth = 1.5; ctx.beginPath();
+  for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.moveTo(cx + a * 14, cy + b * 14); ctx.lineTo(cx + a * 58, cy + b * 58); }
+  for (let i = 22; i <= 52; i += 10) { ctx.moveTo(cx + i, cy - 4); ctx.lineTo(cx + i, cy + 4); ctx.moveTo(cx - i, cy - 4); ctx.lineTo(cx - i, cy + 4); ctx.moveTo(cx - 4, cy + i); ctx.lineTo(cx + 4, cy + i); }
+  ctx.stroke();
+  ctx.fillStyle = stats.n ? rgba(heat(rel(slow)), 1) : HUD;
+  ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, 7); ctx.fill();
+  if (!R) return;
+  const v = view(), head = headOf(v), elev = Math.asin(clamp(v[2], -1, 1)) / D;
+  if (h0 === null) h0 = head;
+  txt('ΥΨ ' + (elev >= 0 ? '+' : '−') + String(Math.abs(Math.round(elev))).padStart(2, '0') + '°', cx + 66, cy - 8, HUD);
+  txt('ΣΤ ' + String(Math.max(0, Math.round(fast + 120))).padStart(3, '0'), cx + 66, cy + 9, HUD);
+  // compass tape (bearing relative to start)
+  const rh = head - h0, ty = topH + 8, tw = Math.min(W - 48, 520), tx = (W - tw) / 2, ppd = 3.4, half = tw / 2 / ppd;
+  ctx.save(); ctx.beginPath(); ctx.rect(tx, ty, tw, 44); ctx.clip();
+  ctx.strokeStyle = HUD; ctx.lineWidth = 1.5;
+  for (let d = Math.ceil((rh - half) / 5) * 5; d <= rh + half; d += 5) {
+    const x = cx + (d - rh) * ppd, n = ((d % 360) + 360) % 360, major = n % 30 === 0;
+    const fade = 1 - Math.abs(x - cx) / (tw / 2);
+    ctx.globalAlpha = (major ? .95 : .5) * clamp(fade * 1.6, 0, 1);
+    ctx.beginPath(); ctx.moveTo(x, ty + (major ? 16 : 22)); ctx.lineTo(x, ty + 30); ctx.stroke();
+    if (major) txt(pad3(n), x, ty + 8, HUD, 10, 'center');
+  }
+  ctx.globalAlpha = 1;
+  if (hot) {
+    const d = ((headOf(hot.w) - head + 540) % 360) - 180, x = cx + clamp(d * ppd, -tw / 2 + 6, tw / 2 - 6);
+    ctx.fillStyle = RED; ctx.beginPath(); ctx.moveTo(x, ty + 30); ctx.lineTo(x - 6, ty + 40); ctx.lineTo(x + 6, ty + 40); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle = HUD; ctx.beginPath(); ctx.moveTo(cx, ty + 31); ctx.lineTo(cx - 6, ty + 41); ctx.lineTo(cx + 6, ty + 41); ctx.closePath(); ctx.fill();
+  tag(cx, ty + 56, 'ΑΖ ' + pad3(rh) + '°', HUD);
+  drawTarget(v, visB);
+}
+function drawTarget(v, visB) {
+  if (!hot) return;
   const q = proj(hot.w);
-  const visH = H - panelH;
-  const pulse = (performance.now() / 1000) % 1;
-  const txt = `Πηγή ήχου · +${hot.over.toFixed(1)} dB`;
-  if (q.fw > .2 && q.x > 24 && q.x < W - 24 && q.y > 70 && q.y < visH - 24) {
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = `rgba(255,90,31,${(1 - pulse).toFixed(2)})`;
-    ctx.beginPath(); ctx.arc(q.x, q.y, 28 + pulse * 34, 0, 7); ctx.stroke();
-    ctx.strokeStyle = '#fff';
-    ctx.beginPath(); ctx.arc(q.x, q.y, 28, 0, 7); ctx.stroke();
-    ctx.beginPath();
-    for (const [a, b] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) { ctx.moveTo(q.x + a * 34, q.y + b * 34); ctx.lineTo(q.x + a * 46, q.y + b * 46); }
-    ctx.stroke();
-    tag(q.x, q.y < H / 2 ? q.y - 64 : q.y + 64, txt);
+  const pulse = (performance.now() / 700) % 1;
+  const off = Math.acos(clamp(v[0] * hot.w[0] + v[1] * hot.w[1] + v[2] * hot.w[2], -1, 1)) / D;
+  const label = 'ΣΤΟΧΟΣ +' + hot.over.toFixed(1) + 'dB';
+  if (q.fw > .2 && q.x > 30 && q.x < W - 30 && q.y > topH + 90 && q.y < visB - 30) {
+    const s = 26 + (1 - pulse) * 8;
+    corners(q.x - s, q.y - s, q.x + s, q.y + s, 10, RED, 3);
+    ctx.globalAlpha = 1 - pulse; corners(q.x - s - 14, q.y - s - 14, q.x + s + 14, q.y + s + 14, 8, RED, 1.5); ctx.globalAlpha = 1;
+    ctx.strokeStyle = RED; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(q.x - 6, q.y); ctx.lineTo(q.x + 6, q.y); ctx.moveTo(q.x, q.y - 6); ctx.lineTo(q.x, q.y + 6); ctx.stroke();
+    tag(W / 2, topH + 98, off < 4 ? label + ' · ΚΛΕΙΔΩΜΑ' : label, RED);
   } else {
     let ax = q.sx, ay = -q.sy; const m = Math.hypot(ax, ay);
     if (m < 1e-3) { ax = 1; ay = 0; } else { ax /= m; ay /= m; }
-    const cy = Math.max(120, visH / 2), cx = W / 2;
-    const rad = Math.min(W / 2 - 44, cy - 90, visH - cy - 50);
-    const x = cx + ax * rad, y = cy + ay * rad, ang = Math.atan2(ay, ax);
-    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
-    ctx.fillStyle = '#ff5a1f'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(26, 0); ctx.lineTo(-14, -20); ctx.lineTo(-6, 0); ctx.lineTo(-14, 20); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.restore();
-    tag(x - ax * 10, y + (ay > .3 ? -40 : 40), q.fw < 0 ? 'Η πηγή είναι πίσω σου' : 'Γύρνα προς τα εδώ');
+    const cy = Math.max(topH + 150, (topH + 80 + visB) / 2), cx = W / 2;
+    const rad = Math.min(W / 2 - 46, cy - topH - 120, visB - cy - 46);
+    const x = cx + ax * rad, y = cy + ay * rad;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(ay, ax));
+    ctx.fillStyle = RED;
+    for (const o of [0, 14]) { ctx.globalAlpha = o ? .55 : 1; ctx.beginPath(); ctx.moveTo(14 - o, 0); ctx.lineTo(-4 - o, -14); ctx.lineTo(2 - o, 0); ctx.lineTo(-4 - o, 14); ctx.closePath(); ctx.fill(); }
+    ctx.restore(); ctx.globalAlpha = 1;
+    tag(x - ax * 8, y + (ay > .3 ? -38 : 38), 'ΣΤΟΧΟΣ · ΣΤΡΙΨΕ ' + Math.round(off) + '°', RED);
   }
 }
 function drawSpec() {
   const w = spec.width, h = spec.height; sc.clearRect(0, 0, w, h);
   if (!fb) return;
-  const N = 56, f0 = 40, f1 = 16000, bw = sr / an.fftSize, [lo, hi] = BANDS[band];
+  const N = 48, f0 = 40, f1 = 16000, bw = sr / an.fftSize, [lo, hi] = BANDS[band];
   const gap = 2 * dpr, bwid = (w - gap * (N - 1)) / N;
   for (let i = 0; i < N; i++) {
     const fa = f0 * Math.pow(f1 / f0, i / N), fz = f0 * Math.pow(f1 / f0, (i + 1) / N);
     let m = -200;
     for (let k = Math.floor(fa / bw); k <= Math.ceil(fz / bw) && k < fb.length; k++) if (fb[k] > m) m = fb[k];
     const t = clamp((m + 110) / 80, 0, 1), bh = Math.max(2 * dpr, t * h);
-    const inBand = fz > lo && fa < hi;
-    sc.fillStyle = inBand ? `rgba(255,90,31,${.45 + t * .55})` : 'rgba(255,255,255,.22)';
+    sc.fillStyle = (fz > lo && fa < hi) ? `rgba(142,242,94,${.5 + t * .5})` : 'rgba(142,242,94,.18)';
     sc.fillRect(i * (bwid + gap), h - bh, bwid, bh);
   }
 }
@@ -300,26 +387,22 @@ function bandLevel() {
 }
 const fmtHz = hz => hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1) + ' kHz' : Math.round(hz) + ' Hz';
 
+function setStatus(s, cls) { const e = $('status'); e.textContent = s; e.className = cls || ''; }
 function ui(pf, pk) {
-  $('lvl').textContent = Math.max(0, Math.round(fast + 120));
+  $('lvl').textContent = String(Math.max(0, Math.round(fast + 120))).padStart(3, '0');
   $('fill').style.width = (clamp((fast + 110) / 85, 0, 1) * 100).toFixed(1) + '%';
   $('pk').style.left = (clamp((peak + 110) / 85, 0, 1) * 100).toFixed(1) + '%';
-  $('freq').textContent = pk > -100 ? '≈ ' + fmtHz(pf) : '—';
-  const old = hist.length > 5 ? hist[0][1] : slow, d = slow - old;
-  const tr = $('trend');
-  if (d > 1.5) { tr.textContent = `Ζεσταίνεσαι ▲ +${d.toFixed(1)}`; tr.style.color = '#ff8a4f'; }
-  else if (d < -1.5) { tr.textContent = `Κρυώνεις ▼ ${d.toFixed(1)}`; tr.style.color = '#7fb0ff'; }
-  else { tr.textContent = 'Σταθερό'; tr.style.color = '#c9d1d9'; }
-  let st;
-  if (!gotOri) st = performance.now() - started > 1500 ? 'Χωρίς αισθητήρα κίνησης: δουλεύει μόνο ο μετρητής «ζεστό–κρύο».' : 'Περιμένω τον αισθητήρα κίνησης…';
-  else if (frozen) st = 'Παγωμένος χάρτης.';
-  else if (tooFast > 15) st = 'Πιο αργά: στρίβεις πολύ γρήγορα για να μετρήσει.';
-  else if (stats.n < 10) st = 'Στρίψε αργά γύρω σου για να χαρτογραφηθεί ο ήχος.';
-  else if (!hot) st = `Δεν ξεχωρίζει κατεύθυνση ακόμα (${stats.n} σημεία). Συνέχισε ή πλησίασε.`;
-  else st = `${stats.n} σημεία · η πηγή ακούγεται ${hot.over.toFixed(1)} dB πάνω από τον μέσο όρο`;
-  $('status').textContent = st;
-  $('ret').style.borderColor = stats.n ? rgba(heat(rel(slow)), 1) : '#fff';
-  $('ret').style.color = '#fff';
+  $('freq').textContent = pk > -100 ? fmtHz(pf) : '—';
+  const old = hist.length > 5 ? hist[0][1] : slow, d = slow - old, tr = $('trend');
+  if (d > 1.5) { tr.textContent = `▲ +${d.toFixed(1)} ΖΕΣΤΟ`; tr.style.color = AMB; }
+  else if (d < -1.5) { tr.textContent = `▼ −${Math.abs(d).toFixed(1)} ΚΡΥΟ`; tr.style.color = '#7fb4ff'; }
+  else { tr.textContent = '■ ΣΤΑΘΕΡΟ'; tr.style.color = HUD; }
+  if (!gotOri) performance.now() - started > 1500 ? setStatus('ΧΩΡΙΣ ΑΙΣΘΗΤΗΡΑ ΚΙΝΗΣΗΣ · ΜΟΝΟ ΖΕΣΤΟ/ΚΡΥΟ', 'warn') : setStatus('ΑΝΑΜΟΝΗ ΑΙΣΘΗΤΗΡΑ');
+  else if (frozen) setStatus('ΧΑΡΤΗΣ ΠΑΓΩΜΕΝΟΣ', 'warn');
+  else if (tooFast > 15) setStatus('ΠΙΟ ΑΡΓΑ · ΓΡΗΓΟΡΗ ΣΤΡΟΦΗ', 'warn');
+  else if (stats.n < 10) setStatus('ΣΑΡΩΣΗ · ΣΤΡΙΨΕ ΑΡΓΑ ΓΥΡΩ ΣΟΥ');
+  else if (!hot) setStatus('ΣΑΡΩΣΗ · ' + stats.n + ' ΣΗΜ. · ΚΑΜΙΑ ΚΑΤΕΥΘΥΝΣΗ');
+  else setStatus('ΣΤΟΧΟΣ ΕΝΤΟΠΙΣΤΗΚΕ', 'lock');
 }
 
 function loop(t) {
@@ -332,7 +415,7 @@ function loop(t) {
   hist.push([t, slow]); while (hist.length && t - hist[0][0] > 1000) hist.shift();
   scrAng = screenAngle();
   if (R) {
-    const v = [-R[2], -R[5], -R[8]];
+    const v = view();
     let ok = true;
     if (lastDir) {
       const dt = (t - lastT) / 1000, ang = Math.acos(clamp(v[0] * lastDir[0] + v[1] * lastDir[1] + v[2] * lastDir[2], -1, 1)) / D;
@@ -359,7 +442,7 @@ function size() {
   low.width = Math.ceil(W / LOWF); low.height = Math.ceil(H / LOWF);
   const r = spec.getBoundingClientRect();
   spec.width = Math.max(1, Math.round(r.width * dpr)); spec.height = Math.max(1, Math.round(r.height * dpr));
-  panelH = $('panel').offsetHeight;
+  panelH = $('panel').offsetHeight; topH = $('top').offsetHeight;
   calcF();
 }
 addEventListener('resize', size);
@@ -368,16 +451,17 @@ video.addEventListener('loadedmetadata', calcF);
 video.addEventListener('resize', calcF);
 
 // ---------- controls ----------
-$('bands').innerHTML = Object.entries(BANDS).map(([k, v]) => `<button class="chip" data-b="${k}" aria-pressed="${k === band}">${v[2]}</button>`).join('');
+$('bands').innerHTML = Object.entries(BANDS).map(([k, v]) => `<button data-b="${k}" aria-pressed="${k === band}">${v[2]}</button>`).join('');
 function clearMap() { bins.clear(); hot = null; stats = { n: 0, mean: 0, max: -140, min: 0 }; peak = slow; }
 $('bands').addEventListener('click', e => {
-  const b = e.target.closest('.chip'); if (!b) return;
+  const b = e.target.closest('button'); if (!b) return;
   band = b.dataset.b;
   for (const c of $('bands').children) c.setAttribute('aria-pressed', c === b);
   clearMap(); peak = -140;
 });
-$('clr').onclick = clearMap;
-$('frz').onclick = () => { frozen = !frozen; $('frz').setAttribute('aria-pressed', frozen); $('frz').textContent = frozen ? 'Συνέχεια' : 'Πάγωμα'; };
+$('clr').onclick = () => { clearMap(); h0 = null; };
+$('frz').onclick = () => { frozen = !frozen; $('frz').setAttribute('aria-pressed', frozen); $('frz').textContent = frozen ? 'ΣΥΝΕΧΕΙΑ' : 'ΠΑΓΩΜΑ'; };
+$('img').onclick = () => { const c = video.classList.toggle('color'); $('img').textContent = c ? 'ΕΙΚ: ΧΡΩΜΑ' : 'ΕΙΚ: ΜΟΝΟ'; };
 $('con').oninput = e => { range = 28 - e.target.value; };
 
 // ---------- start ----------
@@ -422,10 +506,10 @@ $('go').onclick = async () => {
   ac.resume().catch(() => {});
   await oriP;
   addEventListener('deviceorientation', onOri);
-  $('intro').hidden = true; $('panel').hidden = false; $('ret').hidden = false;
+  $('intro').hidden = true; $('panel').hidden = false;
   started = performance.now();
   size(); wake();
-  if (!camOK) $('status').textContent = 'Χωρίς κάμερα: ο χάρτης φαίνεται σε μαύρο φόντο.';
+  if (!camOK) setStatus('ΧΩΡΙΣ ΚΑΜΕΡΑ · ΧΑΡΤΗΣ ΣΕ ΜΑΥΡΟ ΦΟΝΤΟ', 'warn');
 };
 
 // ---------- install ----------
@@ -433,8 +517,8 @@ const standalone = matchMedia('(display-mode: standalone)').matches || navigator
 if (!standalone && window.isSecureContext) {
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   $('inst').innerHTML = ios
-    ? '<b>Βάλ’ το στην αρχική οθόνη:</b> στο Safari πάτα Κοινοποίηση (το τετράγωνο με το βελάκι) → «Προσθήκη στην οθόνη Αφετηρίας» → Προσθήκη.'
-    : '<b>Βάλ’ το στην αρχική οθόνη:</b> στο Chrome πάτα το μενού ⋮ → «Εγκατάσταση εφαρμογής» ή «Προσθήκη στην αρχική οθόνη».';
+    ? '<b>ΕΓΚΑΤΑΣΤΑΣΗ</b><br>Στο Safari πάτα Κοινοποίηση (το τετράγωνο με το βελάκι) → «Προσθήκη στην οθόνη Αφετηρίας» → Προσθήκη.'
+    : '<b>ΕΓΚΑΤΑΣΤΑΣΗ</b><br>Στο Chrome πάτα το μενού ⋮ → «Εγκατάσταση εφαρμογής» ή «Προσθήκη στην αρχική οθόνη».';
   $('inst').hidden = false;
 }
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
