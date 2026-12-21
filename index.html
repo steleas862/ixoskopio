@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07090c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ηχοσκόπιο">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<title>Ηχοσκόπιο</title>
+<style>
+:root{--panel:rgba(10,12,16,.78);--ink:#f4f6f8;--mute:#a7b0ba;--hot:#ff5a1f;--cold:#3d8bff;--line:rgba(255,255,255,.14)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#07090c;color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+button,input{font:inherit;color:inherit}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#cam,#heat{position:fixed;inset:0;width:100%;height:100%}
+#cam{object-fit:cover;background:radial-gradient(circle at 50% 40%,#1a2230,#07090c 70%)}
+#heat{pointer-events:none}
+#top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 10px) 16px 18px;display:flex;gap:12px;align-items:baseline;background:linear-gradient(rgba(0,0,0,.65),rgba(0,0,0,0))}
+#top b{font-size:19px;font-weight:800;letter-spacing:-.01em}
+#status{flex:1;font-size:13px;color:#e3e8ed;text-align:right;text-wrap:balance}
+#ret{position:fixed;left:50%;top:50%;width:46px;height:46px;margin:-23px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.45),inset 0 0 0 1px rgba(0,0,0,.45);pointer-events:none;transition:border-color .15s}
+#ret::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:currentColor;border-radius:50%}
+</style>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="heat"></canvas>
+<div id="ret" hidden></div>
+<header id="top"><b>Ηχοσκόπιο</b><span id="status"></span></header>
+
+<style>
+#panel{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);background:var(--panel);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-top:1px solid var(--line);display:grid;gap:10px}
+.row{display:flex;align-items:center;gap:14px}
+.row>div:first-child{flex:none}
+#lvl{font-size:40px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.lab{font-size:12px;color:var(--mute)}
+#trend{margin-left:auto;text-align:right;font-weight:700;font-size:15px}
+#freq{font-size:13px;color:#dfe5ea}
+.bar{position:relative;height:10px;border-radius:5px;background:rgba(255,255,255,.12);overflow:hidden}
+#fill{position:absolute;inset:0 auto 0 0;width:0;background:linear-gradient(90deg,var(--cold),#ffd23f 60%,var(--hot));border-radius:5px}
+#pk{position:absolute;top:0;bottom:0;width:3px;margin-left:-1px;background:#fff;left:0}
+#spec{width:100%;height:42px;display:block}
+.chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:0 16px}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:rgba(255,255,255,.06);font-size:14px;font-weight:600}
+.chip[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:#fff}
+.btn{min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.08);font-weight:700;font-size:15px}
+.btn:focus-visible,.chip:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#con{flex:1;accent-color:var(--hot);height:44px}
+</style>
+<section id="panel" hidden>
+  <div class="row">
+    <div><div id="lvl">0</div><div class="lab">σχετική ένταση</div></div>
+    <div><div id="freq">—</div><div class="lab">κυρίαρχη συχνότητα</div></div>
+    <div id="trend">—</div>
+  </div>
+  <div class="bar"><div id="fill"></div><div id="pk"></div></div>
+  <canvas id="spec"></canvas>
+  <div class="chips" id="bands"></div>
+  <div class="row">
+    <button class="btn" id="clr">Καθαρισμός</button>
+    <button class="btn" id="frz" aria-pressed="false">Πάγωμα</button>
+    <label class="lab" for="con">Αντίθεση</label>
+    <input id="con" type="range" min="4" max="24" step="1" value="16">
+  </div>
+</section>
+
+<style>
+#intro{position:fixed;inset:0;overflow-y:auto;background:#07090c;padding:calc(env(safe-area-inset-top) + 24px) 22px calc(env(safe-area-inset-bottom) + 28px);display:flex;flex-direction:column;gap:18px}
+#intro>*{flex:none}
+#intro svg{width:100%;max-width:420px;height:auto;margin:0 auto;display:block}
+#intro h1{margin:0;font-size:42px;line-height:1.05;letter-spacing:-.02em}
+#intro p{margin:0;color:#cfd6dd;max-width:34em}
+#intro ol{margin:0;padding-left:1.3em;display:grid;gap:8px;color:#e9edf1}
+#intro li::marker{color:var(--hot);font-weight:800}
+#go{min-height:56px;border:0;border-radius:16px;background:var(--hot);color:#fff;font-size:18px;font-weight:800;max-width:420px;width:100%}
+#go:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#err{color:#ffb199;font-size:14px}
+.note{font-size:13px;color:var(--mute)!important}
+.inst{border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:14px;background:rgba(255,255,255,.04)}
+</style>
+<section id="intro">
+  <svg viewBox="0 0 400 220" aria-hidden="true">
+    <defs>
+      <radialGradient id="hg" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ff3b2f" stop-opacity=".95"/><stop offset=".45" stop-color="#ff9a1f" stop-opacity=".6"/><stop offset=".8" stop-color="#ffd23f" stop-opacity=".18"/><stop offset="1" stop-color="#ffd23f" stop-opacity="0"/></radialGradient>
+      <radialGradient id="cg" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#3d8bff" stop-opacity=".45"/><stop offset="1" stop-color="#3d8bff" stop-opacity="0"/></radialGradient>
+    </defs>
+    <rect x="20" y="10" width="360" height="200" rx="18" fill="#10151d" stroke="#273041"/>
+    <g stroke="#273041"><path d="M20 160h360M80 160l-40 50M320 160l40 50M200 160v50"/></g>
+    <ellipse cx="90" cy="120" rx="70" ry="50" fill="url(#cg)"/>
+    <ellipse cx="320" cy="90" rx="60" ry="45" fill="url(#cg)"/>
+    <circle cx="250" cy="95" r="70" fill="url(#hg)"/>
+    <g fill="none" stroke="#ff5a1f" stroke-width="2.5"><path d="M286 70a40 40 0 0 1 0 50" opacity=".9"/><path d="M298 58a58 58 0 0 1 0 74" opacity=".6"/><path d="M310 46a76 76 0 0 1 0 98" opacity=".35"/></g>
+    <rect x="236" y="84" width="28" height="22" rx="4" fill="#cfd6dd"/><circle cx="250" cy="95" r="6" fill="#10151d"/>
+    <circle cx="250" cy="95" r="30" fill="none" stroke="#fff" stroke-width="3"/>
+    <circle cx="200" cy="110" r="16" fill="none" stroke="#fff" stroke-width="2" opacity=".8"/>
+  </svg>
+  <h1>Ηχοσκόπιο</h1>
+  <p>Ανοίγει την κάμερα και ζωγραφίζει πάνω στην εικόνα από πού ακούγεται πιο δυνατά ένας ήχος: κόκκινο εκεί που είναι η πηγή, μπλε εκεί που είναι ήσυχα.</p>
+  <ol>
+    <li>Πάτα <b>Έναρξη</b> και δώσε άδεια για κάμερα, μικρόφωνο και κίνηση.</li>
+    <li>Κράτα το κινητό μπροστά σου και στρίψε <b>αργά</b> γύρω σου, σαν να βγάζεις πανοραμική.</li>
+    <li>Ο λευκός κύκλος δείχνει την πηγή. Αν είναι εκτός οθόνης, ένα βέλος δείχνει προς τα πού να γυρίσεις.</li>
+    <li>Για ακρίβεια, περπάτα προς τα εκεί: όσο πλησιάζεις γράφει <b>Ζεσταίνεσαι</b>.</li>
+  </ol>
+  <button id="go">Έναρξη</button>
+  <p id="err" role="alert"></p>
+  <p id="inst" class="inst" hidden></p>
+  <p class="note">Το κινητό ακούει ουσιαστικά από ένα μικρόφωνο, γι’ αυτό βρίσκει την κατεύθυνση σαρώνοντας και όχι ακαριαία. Δουλεύει καλύτερα με σταθερούς ήχους (βουητό, σφύριγμα, μπιπ) και διάλεξε ζώνη συχνοτήτων για να αγνοεί τον υπόλοιπο θόρυβο. Τίποτα δεν ηχογραφείται και τίποτα δεν φεύγει από το κινητό.</p>
+</section>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const video = $('cam'), cv = $('heat'), ctx = cv.getContext('2d');
+const spec = $('spec'), sc = spec.getContext('2d');
+const low = document.createElement('canvas'), lx = low.getContext('2d');
+const D = Math.PI / 180, STEP = 5, PMAX = 70, HB = 360 / STEP, LOWF = 5;
+const BANDS = {
+  all:  [80, 12000, 'Όλος ο ήχος'],
+  low:  [40, 400, 'Βουητό · μοτέρ'],
+  mid:  [400, 2500, 'Φωνές · χτυπήματα'],
+  high: [2500, 14000, 'Σφύριγμα · διαρροή · μπιπ']
+};
+const STOPS = [[0, [40, 90, 255, .14]], [.35, [0, 200, 255, .26]], [.6, [255, 225, 40, .42]], [.8, [255, 130, 20, .56]], [1, [255, 35, 40, .74]]];
+
+let band = 'all', range = 12, FOV = 64 * D, frozen = false;
+let ac = null, an = null, fb = null, sr = 48000, camOK = false;
+let R = null, gotOri = false, scrAng = 0;
+let fast = -140, slow = -140, peak = -140, peakF = 0, peakDb = -200;
+let hot = null, stats = { n: 0, mean: 0, max: -140, min: 0 };
+let W = 0, H = 0, dpr = 1, f = 500, panelH = 0;
+let lastUI = 0, lastHot = 0, lastDir = null, lastT = 0, started = 0, tooFast = 0;
+const bins = new Map(), hist = [];
+const key = (h, p) => h * 64 + p + 32;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+if (!window.isSecureContext || !navigator.mediaDevices) {
+  $('err').textContent = 'Άνοιξέ το από σύνδεσμο που ξεκινά με https:// στο Safari ή στο Chrome. Από αρχείο ή μέσα από άλλη εφαρμογή ο browser δεν δίνει κάμερα και μικρόφωνο.';
+}
+
+// ---------- orientation ----------
+function onOri(e) {
+  if (e.alpha == null || e.beta == null) return;
+  gotOri = true;
+  const a = e.alpha * D, b = e.beta * D, g = (e.gamma || 0) * D;
+  const cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
+  R = [cA * cG - sA * sB * sG, -cB * sA, cA * sG + cG * sA * sB,
+       cG * sA + cA * sB * sG, cA * cB, sA * sG - cA * cG * sB,
+       -cB * sG, sB, cB * cG];
+}
+function screenAngle() {
+  if (typeof window.orientation === 'number') return window.orientation * D;
+  return ((screen.orientation && screen.orientation.angle) || 0) * D;
+}
+function dirOf(hd, pd) { const h = hd * D, p = pd * D; return [Math.cos(p) * Math.sin(h), Math.cos(p) * Math.cos(h), Math.sin(p)]; }
+function proj(w) {
+  const dx = R[0] * w[0] + R[3] * w[1] + R[6] * w[2];
+  const dy = R[1] * w[0] + R[4] * w[1] + R[7] * w[2];
+  const dz = R[2] * w[0] + R[5] * w[1] + R[8] * w[2];
+  const c = Math.cos(scrAng), s = Math.sin(scrAng);
+  const sx = dx * c - dy * s, sy = dx * s + dy * c, fw = -dz;
+  return { sx, sy, fw, x: W / 2 + f * sx / fw, y: H / 2 - f * sy / fw };
+}
+
+// ---------- map ----------
+function sample(L) {
+  const vz = -R[8];
+  const p = Math.asin(clamp(vz, -1, 1)) / D;
+  if (Math.abs(p) > PMAX) return;
+  let h = Math.atan2(-R[2], -R[5]) / D; if (h < 0) h += 360;
+  const hi = Math.round(h / STEP) % HB, pi = Math.round(p / STEP);
+  const k = key(hi, pi); const b = bins.get(k);
+  if (!b) bins.set(k, { hi, pi, v: L, n: 1, w: dirOf(hi * STEP, pi * STEP) });
+  else { b.n++; b.v += (L - b.v) * Math.max(.12, 1 / b.n); }
+}
+function findHot() {
+  let n = 0, sum = 0, mx = -1e9, mn = 1e9;
+  for (const b of bins.values()) { if (b.n < 2) continue; n++; sum += b.v; if (b.v > mx) mx = b.v; if (b.v < mn) mn = b.v; }
+  stats = { n, mean: n ? sum / n : 0, max: mx, min: mn };
+  hot = null;
+  if (n < 10 || mx - mn < 3) return;
+  let best = -1e9; const sm = [];
+  for (const b of bins.values()) {
+    if (b.n < 3) continue;
+    let s = 0, w = 0;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      const nb = bins.get(key((b.hi + i + HB) % HB, b.pi + j));
+      if (nb && nb.n >= 2) { const ww = (i || j) ? .5 : 1; s += nb.v * ww; w += ww; }
+    }
+    const v = s / w; sm.push([b, v]); if (v > best) best = v;
+  }
+  // centre of the loudest zone (within 1.5 dB of the top), weighted
+  let x = 0, y = 0, z = 0;
+  for (const [b, v] of sm) { const k = v - (best - 1.5); if (k > 0) { x += b.w[0] * k; y += b.w[1] * k; z += b.w[2] * k; } }
+  const m = Math.hypot(x, y, z);
+  if (m > 0) hot = { w: [x / m, y / m, z / m], over: best - stats.mean };
+}
+function heat(t) {
+  let i = 1; while (i < STOPS.length - 1 && t > STOPS[i][0]) i++;
+  const [t0, a] = STOPS[i - 1], [t1, b] = STOPS[i], u = clamp((t - t0) / (t1 - t0), 0, 1);
+  const m = k => a[k] + (b[k] - a[k]) * u;
+  return [m(0), m(1), m(2), m(3)];
+}
+const rgba = (c, al) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${al ?? c[3]})`;
+const span = () => clamp(stats.max - stats.min, 3, range);
+const rel = v => clamp((v - (stats.max - span())) / span(), 0, 1);
+
+// ---------- drawing ----------
+function drawHeat() {
+  lx.clearRect(0, 0, low.width, low.height);
+  if (R && stats.n) {
+    const r = f * Math.tan(STEP * .85 * D) / LOWF;
+    const arr = [...bins.values()].sort((a, b) => a.v - b.v);
+    for (const b of arr) {
+      const q = proj(b.w); if (q.fw < .2) continue;
+      const x = q.x / LOWF, y = q.y / LOWF, rr = r * 1.8 / q.fw, c = heat(rel(b.v));
+      const g = lx.createRadialGradient(x, y, 0, x, y, rr);
+      g.addColorStop(0, rgba(c, c[3] * .8)); g.addColorStop(.55, rgba(c, c[3] * .45)); g.addColorStop(1, rgba(c, 0));
+      lx.fillStyle = g; lx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(low, 0, 0, cv.width, cv.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawHot();
+}
+function tag(x, y, txt) {
+  ctx.font = '700 14px -apple-system,BlinkMacSystemFont,Roboto,sans-serif';
+  const w = ctx.measureText(txt).width + 20;
+  x = clamp(x, w / 2 + 8, W - w / 2 - 8);
+  ctx.fillStyle = 'rgba(10,12,16,.82)';
+  ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - w / 2, y - 14, w, 28, 14) : ctx.rect(x - w / 2, y - 14, w, 28); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, x, y + 1);
+}
+function drawHot() {
+  if (!hot || !R) return;
+  const q = proj(hot.w);
+  const visH = H - panelH;
+  const pulse = (performance.now() / 1000) % 1;
+  const txt = `Πηγή ήχου · +${hot.over.toFixed(1)} dB`;
+  if (q.fw > .2 && q.x > 24 && q.x < W - 24 && q.y > 70 && q.y < visH - 24) {
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = `rgba(255,90,31,${(1 - pulse).toFixed(2)})`;
+    ctx.beginPath(); ctx.arc(q.x, q.y, 28 + pulse * 34, 0, 7); ctx.stroke();
+    ctx.strokeStyle = '#fff';
+    ctx.beginPath(); ctx.arc(q.x, q.y, 28, 0, 7); ctx.stroke();
+    ctx.beginPath();
+    for (const [a, b] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) { ctx.moveTo(q.x + a * 34, q.y + b * 34); ctx.lineTo(q.x + a * 46, q.y + b * 46); }
+    ctx.stroke();
+    tag(q.x, q.y < H / 2 ? q.y - 64 : q.y + 64, txt);
+  } else {
+    let ax = q.sx, ay = -q.sy; const m = Math.hypot(ax, ay);
+    if (m < 1e-3) { ax = 1; ay = 0; } else { ax /= m; ay /= m; }
+    const cy = Math.max(120, visH / 2), cx = W / 2;
+    const rad = Math.min(W / 2 - 44, cy - 90, visH - cy - 50);
+    const x = cx + ax * rad, y = cy + ay * rad, ang = Math.atan2(ay, ax);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+    ctx.fillStyle = '#ff5a1f'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(26, 0); ctx.lineTo(-14, -20); ctx.lineTo(-6, 0); ctx.lineTo(-14, 20); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+    tag(x - ax * 10, y + (ay > .3 ? -40 : 40), q.fw < 0 ? 'Η πηγή είναι πίσω σου' : 'Γύρνα προς τα εδώ');
+  }
+}
+function drawSpec() {
+  const w = spec.width, h = spec.height; sc.clearRect(0, 0, w, h);
+  if (!fb) return;
+  const N = 56, f0 = 40, f1 = 16000, bw = sr / an.fftSize, [lo, hi] = BANDS[band];
+  const gap = 2 * dpr, bwid = (w - gap * (N - 1)) / N;
+  for (let i = 0; i < N; i++) {
+    const fa = f0 * Math.pow(f1 / f0, i / N), fz = f0 * Math.pow(f1 / f0, (i + 1) / N);
+    let m = -200;
+    for (let k = Math.floor(fa / bw); k <= Math.ceil(fz / bw) && k < fb.length; k++) if (fb[k] > m) m = fb[k];
+    const t = clamp((m + 110) / 80, 0, 1), bh = Math.max(2 * dpr, t * h);
+    const inBand = fz > lo && fa < hi;
+    sc.fillStyle = inBand ? `rgba(255,90,31,${.45 + t * .55})` : 'rgba(255,255,255,.22)';
+    sc.fillRect(i * (bwid + gap), h - bh, bwid, bh);
+  }
+}
+
+// ---------- audio ----------
+function bandLevel() {
+  const [lo, hi] = BANDS[band], bw = sr / an.fftSize;
+  const i0 = Math.max(1, Math.floor(lo / bw)), i1 = Math.min(fb.length - 1, Math.ceil(hi / bw));
+  let p = 0, pk = -1e9, pi = i0;
+  for (let i = i0; i <= i1; i++) { const d = fb[i]; if (d > -170) { p += Math.pow(10, d / 10); if (d > pk) { pk = d; pi = i; } } }
+  return [10 * Math.log10(p + 1e-14), pi * bw, pk];
+}
+const fmtHz = hz => hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1) + ' kHz' : Math.round(hz) + ' Hz';
+
+function ui(pf, pk) {
+  $('lvl').textContent = Math.max(0, Math.round(fast + 120));
+  $('fill').style.width = (clamp((fast + 110) / 85, 0, 1) * 100).toFixed(1) + '%';
+  $('pk').style.left = (clamp((peak + 110) / 85, 0, 1) * 100).toFixed(1) + '%';
+  $('freq').textContent = pk > -100 ? '≈ ' + fmtHz(pf) : '—';
+  const old = hist.length > 5 ? hist[0][1] : slow, d = slow - old;
+  const tr = $('trend');
+  if (d > 1.5) { tr.textContent = `Ζεσταίνεσαι ▲ +${d.toFixed(1)}`; tr.style.color = '#ff8a4f'; }
+  else if (d < -1.5) { tr.textContent = `Κρυώνεις ▼ ${d.toFixed(1)}`; tr.style.color = '#7fb0ff'; }
+  else { tr.textContent = 'Σταθερό'; tr.style.color = '#c9d1d9'; }
+  let st;
+  if (!gotOri) st = performance.now() - started > 1500 ? 'Χωρίς αισθητήρα κίνησης: δουλεύει μόνο ο μετρητής «ζεστό–κρύο».' : 'Περιμένω τον αισθητήρα κίνησης…';
+  else if (frozen) st = 'Παγωμένος χάρτης.';
+  else if (tooFast > 15) st = 'Πιο αργά: στρίβεις πολύ γρήγορα για να μετρήσει.';
+  else if (stats.n < 10) st = 'Στρίψε αργά γύρω σου για να χαρτογραφηθεί ο ήχος.';
+  else if (!hot) st = `Δεν ξεχωρίζει κατεύθυνση ακόμα (${stats.n} σημεία). Συνέχισε ή πλησίασε.`;
+  else st = `${stats.n} σημεία · η πηγή ακούγεται ${hot.over.toFixed(1)} dB πάνω από τον μέσο όρο`;
+  $('status').textContent = st;
+  $('ret').style.borderColor = stats.n ? rgba(heat(rel(slow)), 1) : '#fff';
+  $('ret').style.color = '#fff';
+}
+
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (!an) return;
+  an.getFloatFrequencyData(fb);
+  const [L, pf, pk] = bandLevel();
+  fast += (L - fast) * .35; slow += (L - slow) * .12;
+  if (slow > peak) peak = slow;
+  hist.push([t, slow]); while (hist.length && t - hist[0][0] > 1000) hist.shift();
+  scrAng = screenAngle();
+  if (R) {
+    const v = [-R[2], -R[5], -R[8]];
+    let ok = true;
+    if (lastDir) {
+      const dt = (t - lastT) / 1000, ang = Math.acos(clamp(v[0] * lastDir[0] + v[1] * lastDir[1] + v[2] * lastDir[2], -1, 1)) / D;
+      if (dt > 0 && ang / dt > 90) ok = false;
+    }
+    lastDir = v; lastT = t;
+    tooFast = ok ? Math.max(0, tooFast - 1) : Math.min(40, tooFast + 2);
+    if (ok && !frozen && t - started > 600) sample(fast);
+  }
+  if (t - lastHot > 250) { findHot(); lastHot = t; }
+  drawHeat(); drawSpec();
+  if (t - lastUI > 100) { ui(pf, pk); lastUI = t; }
+}
+
+// ---------- layout ----------
+function calcF() {
+  const vw = (camOK && video.videoWidth) || 3, vh = (camOK && video.videoHeight) || 4;
+  const s = camOK ? Math.max(W / vw, H / vh) : Math.max(W, H) / Math.max(vw, vh);
+  f = (Math.max(vw, vh) * s / 2) / Math.tan(FOV / 2);
+}
+function size() {
+  W = innerWidth; H = innerHeight; dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  low.width = Math.ceil(W / LOWF); low.height = Math.ceil(H / LOWF);
+  const r = spec.getBoundingClientRect();
+  spec.width = Math.max(1, Math.round(r.width * dpr)); spec.height = Math.max(1, Math.round(r.height * dpr));
+  panelH = $('panel').offsetHeight;
+  calcF();
+}
+addEventListener('resize', size);
+addEventListener('orientationchange', () => setTimeout(size, 300));
+video.addEventListener('loadedmetadata', calcF);
+video.addEventListener('resize', calcF);
+
+// ---------- controls ----------
+$('bands').innerHTML = Object.entries(BANDS).map(([k, v]) => `<button class="chip" data-b="${k}" aria-pressed="${k === band}">${v[2]}</button>`).join('');
+function clearMap() { bins.clear(); hot = null; stats = { n: 0, mean: 0, max: -140, min: 0 }; peak = slow; }
+$('bands').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  band = b.dataset.b;
+  for (const c of $('bands').children) c.setAttribute('aria-pressed', c === b);
+  clearMap(); peak = -140;
+});
+$('clr').onclick = clearMap;
+$('frz').onclick = () => { frozen = !frozen; $('frz').setAttribute('aria-pressed', frozen); $('frz').textContent = frozen ? 'Συνέχεια' : 'Πάγωμα'; };
+$('con').oninput = e => { range = 28 - e.target.value; };
+
+// ---------- start ----------
+async function wake() { try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (ac) ac.resume().catch(() => {}); wake(); } });
+
+$('go').onclick = async () => {
+  const err = $('err'); err.textContent = '';
+  const AC = window.AudioContext || window.webkitAudioContext;
+  try { ac = ac || new AC(); ac.resume().catch(() => {}); } catch (e) { err.textContent = 'Ο browser δεν υποστηρίζει ανάλυση ήχου.'; return; }
+  const DOE = window.DeviceOrientationEvent;
+  const oriP = DOE && typeof DOE.requestPermission === 'function' ? DOE.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    err.textContent = 'Δεν υπάρχει πρόσβαση σε κάμερα/μικρόφωνο εδώ. Άνοιξέ το από σύνδεσμο https:// στο Safari ή στο Chrome.'; return;
+  }
+  const aud = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: aud, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    camOK = true;
+  } catch (e) {
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: aud }); camOK = false; }
+    catch (e2) {
+      err.textContent = (e2 && e2.name === 'NotAllowedError')
+        ? 'Δεν δόθηκε άδεια για το μικρόφωνο. Στο iPhone: Ρυθμίσεις → Εφαρμογές → Safari → Μικρόφωνο και Κάμερα → «Να επιτρέπεται», και ξαναφόρτωσε τη σελίδα.'
+        : 'Δεν άνοιξε το μικρόφωνο (' + (e2 && e2.name || 'σφάλμα') + ').';
+      return;
+    }
+  }
+  if (camOK) {
+    video.srcObject = new MediaStream(stream.getVideoTracks());
+    video.play().catch(() => {});
+  }
+  const src = ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+  an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = .3;
+  an.minDecibels = -140; an.maxDecibels = 0;
+  const mute = ac.createGain(); mute.gain.value = 0;
+  src.connect(an); an.connect(mute); mute.connect(ac.destination);
+  sr = ac.sampleRate; fb = new Float32Array(an.frequencyBinCount);
+  ac.resume().catch(() => {});
+  await oriP;
+  addEventListener('deviceorientation', onOri);
+  $('intro').hidden = true; $('panel').hidden = false; $('ret').hidden = false;
+  started = performance.now();
+  size(); wake();
+  if (!camOK) $('status').textContent = 'Χωρίς κάμερα: ο χάρτης φαίνεται σε μαύρο φόντο.';
+};
+
+// ---------- install ----------
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+if (!standalone && window.isSecureContext) {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  $('inst').innerHTML = ios
+    ? '<b>Βάλ’ το στην αρχική οθόνη:</b> στο Safari πάτα Κοινοποίηση (το τετράγωνο με το βελάκι) → «Προσθήκη στην οθόνη Αφετηρίας» → Προσθήκη.'
+    : '<b>Βάλ’ το στην αρχική οθόνη:</b> στο Chrome πάτα το μενού ⋮ → «Εγκατάσταση εφαρμογής» ή «Προσθήκη στην αρχική οθόνη».';
+  $('inst').hidden = false;
+}
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
