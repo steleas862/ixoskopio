@@ -76,6 +76,10 @@ npx eas-cli@latest build -p ios --profile production --auto-submit
 
 Μετά το πρώτο build από υπολογιστή, μπορείς να ξεκινάς νέα builds και από το κινητό: στο expo.dev, στις ρυθμίσεις GitHub του project, σύνδεσε το repo `steleas862/ixoskopio` με Base directory `app`, και μετά από τη λίστα Builds πάτα «Build from GitHub» (iOS, profile production).
 
+## Builds από το GitHub
+
+Όταν το repository είναι συνδεδεμένο στο expo.dev (project ixoskopio → GitHub, base directory `app`), κάθε push στο branch `testflight` χτίζει την εφαρμογή και τη στέλνει στο TestFlight (`.eas/workflows/testflight.yml`). Τα push στο `main` δεν ξεκινάνε build.
+
 ## Οδηγία για Claude Code
 
 > Στο φάκελο `app/` υπάρχει μια εφαρμογή Expo (SDK 58) με local native module `modules/stereo-direction` (Swift και C). Κάνε `npm install`, `npm test`, `npx tsc --noEmit`, και μετά `eas build -p ios --profile production --auto-submit`. Αν η Swift δεν μεταγλωττίζεται, διόρθωσέ τη χωρίς να αλλάξεις τον αλγόριθμο. Οι συναρτήσεις `ix_*` ορίζονται στο `IxCore.h` και φτάνουν στη Swift από το umbrella header του pod. Σε πραγματικό iPhone έλεγξε:

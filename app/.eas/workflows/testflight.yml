@@ -1,0 +1,25 @@
+# Χτίζει την εφαρμογή και τη στέλνει στο TestFlight.
+# Ξεκινάει μόνο όταν ανέβει κώδικας στο branch «testflight», όχι σε κάθε αλλαγή,
+# για να μη χαλιούνται τα builds του μήνα.
+# Θέλει το repository συνδεδεμένο στο expo.dev, με base directory «app».
+name: TestFlight
+
+on:
+  push:
+    branches: ['testflight']
+
+jobs:
+  build_ios:
+    name: Build iPhone
+    type: build
+    params:
+      platform: ios
+      profile: production
+
+  submit_ios:
+    name: Στο TestFlight
+    needs: [build_ios]
+    type: submit
+    params:
+      build_id: ${{ needs.build_ios.outputs.build_id }}
+      profile: production
