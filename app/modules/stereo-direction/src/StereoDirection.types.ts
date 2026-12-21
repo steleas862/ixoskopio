@@ -31,18 +31,31 @@ export type DirectionEvent = Pose & {
   stereo: boolean;
 };
 
-/** Spatial (all microphones, 4-channel ambisonics): one reading (about 25 per second). */
+/** Spatial (all microphones, 4-channel ambisonics): one result (about 25 per second). */
 export type SpatialEvent = Pose & {
-  /** Unit vector towards the source in the microphones' own frame: x front, y left, z up. */
-  x: number;
-  y: number;
-  z: number;
-  /** 0…1: one clear source (1) vs sound from everywhere (0). */
-  directness: number;
+  /** Up to 3 sources, strongest first, as directions in the room. */
+  sources: {
+    x: number; y: number; z: number;
+    /** Uncertainty, degrees. */
+    spread: number;
+    strength: number;
+    /** Seconds since last heard. */
+    age: number;
+    id: number;
+    /** Metres to the surface there, from the LiDAR. */
+    distance?: number;
+  }[];
+  /** Direction of the last instant in the microphones' own axes (front, left, up), for calibration. */
+  micX: number;
+  micY: number;
+  micZ: number;
+  micWeight: number;
   /** Level in the chosen band, dBFS. */
   level: number;
-  /** 0…1: loud enough above the background and coming from one direction. */
-  confidence: number;
+  /** 0…1: how much came straight from one place, not from echoes. */
+  clarity: number;
+  /** 0…1: a steady single tone, whose direction can't be trusted from one spot. */
+  tonal: number;
 };
 
 /** What Apple's sound classifier hears (about twice a second). */
@@ -69,6 +82,22 @@ export type StartResult = {
   sampleRate: number;
   motion: boolean;
   recognition: boolean;
+  /** Distance from the LiDAR scanner is available. */
+  lidar: boolean;
+  /** Field of view of the picture's long side, degrees, and its long/short ratio. */
+  fov: number;
+  aspect: number;
+};
+
+export type ArkitProbeResult = {
+  ok: boolean;
+  frames?: number;
+  framesWithAudio?: number;
+  tracked?: number;
+  depthFrames?: number;
+  buffers?: number;
+  channels?: number;
+  problems: string[];
 };
 
 export type StereoDirectionModuleEvents = {

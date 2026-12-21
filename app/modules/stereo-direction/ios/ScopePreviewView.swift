@@ -17,5 +17,8 @@ class ScopePreviewView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     preview.frame = bounds
+    if let conn = preview.connection, conn.isVideoStabilizationSupported {
+      conn.preferredVideoStabilizationMode = .off
+    }
   }
 }

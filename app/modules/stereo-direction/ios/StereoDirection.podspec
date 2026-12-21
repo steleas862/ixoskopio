@@ -8,7 +8,7 @@ Pod::Spec.new do |s|
   s.platforms      = {
     :ios => '16.4'
   }
-  s.frameworks     = 'AVFoundation', 'Accelerate', 'CoreMotion', 'SoundAnalysis'
+  s.frameworks     = 'AVFoundation', 'Accelerate', 'CoreMotion', 'SoundAnalysis', 'Vision', 'ARKit'
   s.source         = { git: '' }
   s.static_framework = true
 
@@ -19,5 +19,5 @@ Pod::Spec.new do |s|
     'DEFINES_MODULE' => 'YES',
   }
 
-  s.source_files = "**/*.{h,m,mm,swift,hpp,cpp}"
+  s.source_files = "**/*.{h,c,m,mm,swift,hpp,cpp}"
 end

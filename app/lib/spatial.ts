@@ -40,33 +40,77 @@ const det = (m: Mat3) =>
  */
 export const DEFAULT_MAP: Mat3 = [0, -1, 0, 0, 0, 1, -1, 0, 0];
 
-/** All 24 rotations that only swap and flip axes. */
-export const AXIS_ROTATIONS: Mat3[] = (() => {
+/** Room direction → the phone's own axes (x screen right, y screen up, z towards you). */
+export function roomToDevice(v: Vec, p: PoseVectors): Vec {
+  const c = roomToCamera(v, p);
+  return [c.right, c.up, -c.forward];
+}
+
+/** The 48 ways the microphones' axes can be swapped or flipped (24 plain, 24 mirrored). */
+export const AXIS_CHOICES: Mat3[] = (() => {
   const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
   const out: Mat3[] = [];
   for (const p of perms)
-    for (let s = 0; s < 8; s++) {
+    for (let k = 0; k < 8; k++) {
       const m = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-      for (let r = 0; r < 3; r++) m[r * 3 + p[r]] = s & (1 << r) ? -1 : 1;
-      if (det(m) > 0) out.push(m);
+      for (let row = 0; row < 3; row++) m[row * 3 + p[row]] = k & (1 << row) ? -1 : 1;
+      out.push(m);
     }
   return out;
 })();
 
+export type Pair = { mic: Vec; phone: Vec };
+
+const angle = (a: Vec, b: Vec) => Math.acos(Math.max(-1, Math.min(1, dot(a, b)))) / D;
+
 /**
- * Calibration from two claps: one straight in front of the camera, one to the right.
- * Picks the axis rotation that sends them to (0,0,−1) and (1,0,0) in the device frame.
+ * Microphone axes → phone axes, from readings of one source whose direction is known.
+ *
+ * Only picks which axis is which. A free rotation was tried in simulated rooms and came out 9–28° wrong,
+ * because echoes pull every reading the same way; the axes themselves are made square by the iPhone.
+ * `error`: typical leftover error in degrees. `sure`: how much better than the second best choice (0 = tie).
  */
-export function calibrate(front: Vec, right: Vec): Mat3 {
-  let best = DEFAULT_MAP, score = -Infinity;
-  for (const m of AXIS_ROTATIONS) {
-    const s = -apply(m, front)[2] + apply(m, right)[0];
-    if (s > score) {
-      score = s;
-      best = m;
-    }
+export function solveAxes(pairs: Pair[]): { axes: Mat3; error: number; sure: number } {
+  // readings far off are echoes: they count for little
+  const score = (m: Mat3) => pairs.reduce((a, p) => a + 1 / (1 + (angle(apply(m, p.mic), p.phone) / 25) ** 2), 0) / pairs.length;
+  const ranked = AXIS_CHOICES.map((m) => ({ m, q: score(m) })).sort((a, b) => b.q - a.q);
+  const axes = ranked[0].m;
+  const errs = pairs.map((p) => angle(apply(axes, p.mic), p.phone)).sort((a, b) => a - b);
+  return { axes, error: errs[Math.floor(errs.length / 2)] ?? 180, sure: ranked[0].q - ranked[1].q };
+}
+
+/**
+ * Calibration by aiming: point the crosshair at something that makes sound, press, then turn and tilt the phone
+ * slowly while the sound plays. The source stays put in the room, so the gyroscope says where it should be heard.
+ */
+export class AimCalibration {
+  private target: Vec;
+  private pairs: Pair[] = [];
+
+  constructor(aim: Vec) {
+    this.target = normalize(aim);
   }
-  return best;
+
+  add(mic: Vec, weight: number, p: PoseVectors) {
+    if (weight <= 0 || len(mic) < 0.5) return;
+    this.pairs.push({ mic: normalize(mic), phone: roomToDevice(this.target, p) });
+  }
+
+  /** 0…1: enough readings, and turned far enough in different directions? */
+  get progress() {
+    const n = this.pairs.length;
+    if (!n) return 0;
+    const mean = [0, 1, 2].map((i) => this.pairs.reduce((a, p) => a + p.phone[i], 0) / n) as Vec;
+    const spread = 1 - dot(mean, mean); // 0 = never moved
+    // both turning and tilting: the smaller of the two spreads on the screen plane
+    const ex = this.pairs.reduce((a, p) => a + (p.phone[0] - mean[0]) ** 2, 0) / n;
+    const ey = this.pairs.reduce((a, p) => a + (p.phone[1] - mean[1]) ** 2, 0) / n;
+    return Math.min(1, n / 120, spread / 0.1, Math.min(ex, ey) / 0.03);
+  }
+
+  solve() {
+    return solveAxes(this.pairs);
+  }
 }
 
 export function deviceToRoom(d: Vec, p: PoseVectors): Vec {
@@ -134,65 +178,33 @@ export function place(t: Vec, p: PoseVectors, f: number, cx: number, cy: number,
   };
 }
 
-/** Keeps the source's direction in the room: follows fast when the sound is clear, holds when not. */
-export class SpatialTracker {
-  target: Vec | null = null;
-  strength = 0;
-  private lastClear = 0;
+/** One sound source as the native side reports it. */
+export type Source = {
+  x: number; y: number; z: number;
+  /** The real source is most likely within this many degrees. */
+  spread: number;
+  /** 0…1: how much of what is heard comes from here. */
+  strength: number;
+  /** Seconds since it was last heard. */
+  age: number;
+  id: number;
+  /** Metres to the surface there (LiDAR), when known. */
+  distance?: number;
+};
 
-  update(v: Vec, weight: number, now: number) {
-    if (weight < 0.12) {
-      this.strength *= 0.97;
-      if (now - this.lastClear > 4000) this.target = null;
-      return;
-    }
-    this.lastClear = now;
-    this.strength += (weight - this.strength) * 0.3;
-    if (!this.target) {
-      this.target = normalize(v);
-      return;
-    }
-    const a = Math.min(0.45, 0.35 * weight);
-    const t = this.target;
-    this.target = normalize([t[0] * (1 - a) + v[0] * a, t[1] * (1 - a) + v[1] * a, t[2] * (1 - a) + v[2] * a]);
-  }
-
-  reset() {
-    this.target = null;
-    this.strength = 0;
-  }
+/** Which source the big marker follows: sticks to the current one unless another is clearly stronger. */
+export function pickMain(list: Source[], currentId: number | null): Source | null {
+  const good = list.filter((q) => q.strength > 0.15 || q.age < 30);
+  if (!good.length) return null;
+  const top = good.reduce((a, b) => (b.strength > a.strength ? b : a));
+  const cur = good.find((q) => q.id === currentId);
+  return cur && top.strength < cur.strength * 1.4 + 0.05 ? cur : top;
 }
 
-/** Catches a clap (short loud sound) and averages its direction, for calibration. */
-export class ClapCatcher {
-  private base = -70;
-  private collecting: { sum: Vec; weight: number; count: number } | null = null;
-  private cooldownUntil = 0;
-
-  /** Returns the clap's direction (mic frame) when one is complete, else null. */
-  feed(level: number, v: Vec, directness: number, now: number): Vec | null {
-    if (this.collecting) {
-      const w = Math.pow(10, level / 10) * Math.max(0.1, directness);
-      const c = this.collecting;
-      c.sum = [c.sum[0] + v[0] * w, c.sum[1] + v[1] * w, c.sum[2] + v[2] * w];
-      c.weight += w;
-      c.count++;
-      if (c.count >= 5) {
-        this.collecting = null;
-        this.cooldownUntil = now + 800;
-        return len(c.sum) > 0 ? normalize(c.sum) : null;
-      }
-      return null;
-    }
-    if (now > this.cooldownUntil && level > this.base + 12 && directness > 0.3) {
-      const w = Math.pow(10, level / 10) * directness;
-      this.collecting = { sum: [v[0] * w, v[1] * w, v[2] * w], weight: w, count: 1 };
-      return null;
-    }
-    // background level: follows quiet moments, ignores loud ones
-    this.base += (level - this.base) * (level < this.base + 3 ? 0.05 : 0.005);
-    return null;
-  }
+/** Focal length in screen points for a picture that fills the screen (aspect fill), phone upright. */
+export function focalLength(longFovDeg: number, aspect: number, w: number, h: number) {
+  const longSide = Math.max(h, w * aspect);
+  return longSide / 2 / Math.tan((longFovDeg / 2) * D);
 }
 
 export const mapToString = (m: Mat3) => m.join(',');

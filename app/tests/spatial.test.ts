@@ -1,6 +1,6 @@
 import {
-  AXIS_ROTATIONS, ClapCatcher, DEFAULT_MAP, SpatialTracker, apply, calibrate, deviceToRoom, elevationOf, headingOf, normalize, place,
-  type Mat3, type PoseVectors, type Vec,
+  AXIS_CHOICES, AimCalibration, DEFAULT_MAP, apply, deviceToRoom, focalLength, normalize, pickMain, place, roomToDevice,
+  type Mat3, type PoseVectors, type Source, type Vec,
 } from '../lib/spatial.ts';
 
 const D = Math.PI / 180;
@@ -20,10 +20,6 @@ function pose(h: number, p = 0): PoseVectors {
   return { rx: r[0], ry: r[1], rz: r[2], ux: u[0], uy: u[1], uz: u[2], fx: f[0], fy: f[1], fz: f[2] };
 }
 const fromAngles = (h: number, e: number): Vec => [Math.sin(h * D) * Math.cos(e * D), Math.cos(h * D) * Math.cos(e * D), Math.sin(e * D)];
-function roomToDevice(v: Vec, p: PoseVectors): Vec {
-  return [v[0] * p.rx + v[1] * p.ry + v[2] * p.rz, v[0] * p.ux + v[1] * p.uy + v[2] * p.uz, -(v[0] * p.fx + v[1] * p.fy + v[2] * p.fz)];
-}
-
 let ok = true;
 const check = (name: string, cond: boolean, info: object = {}) => {
   ok &&= cond;
@@ -34,19 +30,41 @@ const check = (name: string, cond: boolean, info: object = {}) => {
 check('προεπιλογή: μπροστά μικροφώνων = κατεύθυνση κάμερας', near(apply(DEFAULT_MAP, [1, 0, 0]), [0, 0, -1]));
 check('προεπιλογή: αριστερά μικροφώνων = αριστερά οθόνης', near(apply(DEFAULT_MAP, [0, 1, 0]), [-1, 0, 0]));
 check('προεπιλογή: πάνω μικροφώνων = πάνω οθόνης', near(apply(DEFAULT_MAP, [0, 0, 1]), [0, 1, 0]));
-check('24 περιστροφές αξόνων', AXIS_ROTATIONS.length === 24);
 
-// 2. calibration recovers any axis rotation from two noisy claps
-let recovered = 0;
-for (const truth of AXIS_ROTATIONS) {
-  const inv = transpose(truth); // device → mic
-  const noisy = (v: Vec): Vec => normalize([v[0] + 0.15 * gauss(), v[1] + 0.15 * gauss(), v[2] + 0.15 * gauss()]);
-  const front = noisy(apply(inv, [0, 0, -1]));
-  const right = noisy(apply(inv, [1, 0, 0]));
-  const m = calibrate(front, right);
-  if (m.every((x, i) => x === truth[i])) recovered++;
+/** Random rotation, anywhere. */
+function randomRotation(): Mat3 {
+  const q = [gauss(), gauss(), gauss(), gauss()];
+  const l = Math.hypot(...q);
+  const [w, x, y, z] = q.map((v) => v / l);
+  return [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
 }
-check('βαθμονόμηση: βρίσκει όλους τους 24 προσανατολισμούς με θόρυβο', recovered === 24, { recovered });
+
+/** Aim at a source, then sweep the phone; the microphones sit at an unknown rotation, 1 in 4 readings is an echo. */
+function calibrateOnce(truth: Mat3) {
+  const src = fromAngles(70, -5);
+  const cal = new AimCalibration(src);
+  const inv = transpose(truth);
+  let i = 0;
+  for (; cal.progress < 1 && i < 1500; i++) {
+    const p = pose(70 + 40 * Math.sin(i / 25), -5 + 25 * Math.sin(i / 41));
+    const clean = apply(inv, roomToDevice(src, p));
+    const v = rnd() < 0.25 ? ([gauss(), gauss(), gauss()] as Vec) : ([0, 1, 2].map((k) => clean[k] + 0.25 * gauss()) as Vec);
+    cal.add(normalize(v), 1, p);
+  }
+  return { ...cal.solve(), readings: i };
+}
+{
+  let right = 0, seconds = 0;
+  for (const truth of AXIS_CHOICES) {
+    const r = calibrateOnce(truth);
+    if (r.axes.every((x, i) => x === truth[i])) right++;
+    seconds = Math.max(seconds, r.readings * 0.04);
+  }
+  check('βαθμονόμηση: βρίσκει και τους 48 προσανατολισμούς, με θόρυβο και αντηχήσεις', right === 48, { right, seconds: seconds.toFixed(0) });
+  const still = new AimCalibration(fromAngles(0, 0));
+  for (let i = 0; i < 400; i++) still.add([1, 0, 0], 1, pose(0, 0));
+  check('βαθμονόμηση: δεν τελειώνει αν δεν κουνηθεί το κινητό', still.progress < 0.1);
+}
 
 // 3. placement on screen
 {
@@ -63,45 +81,32 @@ check('βαθμονόμηση: βρίσκει όλους τους 24 προσα�
   check('θέση: κινητό γερμένο 30° πάνω, πηγή 30° πάνω → κέντρο', tilted.inView && Math.abs(tilted.x - W / 2) < 1 && Math.abs(tilted.y - H / 2) < 1);
 }
 
-// 4. full chain: room source → device → mic (via unknown true mapping) → calibrated map → room
+// 4. full chain: room source → phone → mic (unknown true axes) → calibrated axes → room
 {
-  const truth = AXIS_ROTATIONS[7];
+  const truth = randomRotation();
   const inv = transpose(truth);
-  const m = calibrate(apply(inv, [0, 0, -1]), apply(inv, [1, 0, 0]));
   const src = fromAngles(135, 20);
   let worst = 0;
   for (const h of [0, 45, 100, 200, 300]) {
     const p = pose(h, 10);
-    const mic = apply(inv, roomToDevice(src, p));
-    const back = deviceToRoom(apply(m, mic), p);
-    worst = Math.max(worst, angleBetween(back, src));
+    worst = Math.max(worst, angleBetween(deviceToRoom(apply(truth, apply(inv, roomToDevice(src, p))), p), src));
   }
-  check('αλυσίδα δωμάτιο→μικρόφωνα→δωμάτιο, 5 προσανατολισμοί', worst < 1e-6, { worstDeg: worst });
+  check('αλυσίδα δωμάτιο→μικρόφωνα→δωμάτιο, 5 προσανατολισμοί', worst < 1e-5, { worstDeg: worst });
 }
 
-// 5. tracker follows a noisy source and lets go when it goes quiet
+// 5. choosing the main source
 {
-  const tr = new SpatialTracker();
-  const src = fromAngles(250, -10);
-  for (let i = 0; i < 60; i++) {
-    const v = normalize([src[0] + 0.3 * gauss(), src[1] + 0.3 * gauss(), src[2] + 0.3 * gauss()]);
-    tr.update(v, 0.7, i * 40);
-  }
-  const err = angleBetween(tr.target!, src);
-  check('παρακολούθηση: πηγή με θόρυβο → σφάλμα < 8°', err < 8, { errDeg: err.toFixed(1), heading: headingOf(tr.target!).toFixed(0), elev: elevationOf(tr.target!).toFixed(0) });
-  for (let i = 0; i < 150; i++) tr.update([1, 0, 0], 0, 2400 + i * 40);
-  check('παρακολούθηση: ησυχία 6″ → ο στόχος σβήνει', tr.target === null);
+  const q = (id: number, strength: number, age = 0): Source => ({ x: 1, y: 0, z: 0, spread: 12, strength, age, id });
+  check('κύρια πηγή: μένει στην ίδια όταν η άλλη είναι λίγο δυνατότερη', pickMain([q(2, 0.55), q(1, 0.45)], 1)?.id === 1);
+  check('κύρια πηγή: αλλάζει όταν η άλλη είναι καθαρά δυνατότερη', pickMain([q(2, 0.9), q(1, 0.3)], 1)?.id === 2);
+  check('κύρια πηγή: θυμάται ένα μπιπ που σώπασε', pickMain([q(1, 0.1, 12)], 1)?.id === 1);
+  check('κύρια πηγή: τίποτα όταν δεν ακούγεται τίποτα', pickMain([], 1) === null);
 }
 
-// 6. clap catcher
+// 6. lens: a point at half the field of view lands on the picture's edge
 {
-  const cc = new ClapCatcher();
-  const dir = normalize([0.9, -0.3, 0.1]);
-  let got: Vec | null = null;
-  let t = 0;
-  for (let i = 0; i < 100; i++) cc.feed(-65 + gauss(), normalize([gauss(), gauss(), gauss()]), 0.1, (t += 40));
-  for (const lvl of [-30, -33, -36, -40, -45]) got = cc.feed(lvl, normalize([dir[0] + 0.1 * gauss(), dir[1] + 0.1 * gauss(), dir[2] + 0.1 * gauss()]), 0.8, (t += 40)) ?? got;
-  check('παλαμάκι: πιάνει την κατεύθυνση', !!got && angleBetween(got, dir) < 8, { errDeg: got ? angleBetween(got, dir).toFixed(1) : null });
+  const f = focalLength(74, 4 / 3, 390, 844);
+  check('φακός: μισή γωνία = άκρη εικόνας', Math.abs(f * Math.tan(37 * D) - 422) < 1e-6);
 }
 
 process.exit(ok ? 0 : 1);

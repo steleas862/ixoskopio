@@ -3,58 +3,118 @@ import CoreMedia
 import CoreImage
 import UIKit
 
-/// One AVCaptureSession for the whole app: the back camera (shown by ScopePreviewView) and,
-/// on iPhones that support Spatial Audio capture (iPhone 16 Pro and later, iOS 26+), the
-/// built-in microphone array as 4-channel First-Order Ambisonics (all microphones together).
+/// One AVCaptureSession for the whole app: the back camera (shown by ScopePreviewView), the LiDAR
+/// scanner (distance of whatever is at the target) and, on iPhones that support Spatial Audio capture
+/// (iPhone 16 Pro and later, iOS 26+), the built-in microphone array as 4-channel First-Order
+/// Ambisonics (all microphones together). ARKit is not used: it would take the camera for itself
+/// and does not give the 4-channel sound.
 ///
 /// FOA channels arrive in ACN order: 0 = W (omni), 1 = Y (left), 2 = Z (up), 3 = X (front).
-final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
+final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate {
   static let shared = CaptureHub()
 
   let session = AVCaptureSession()
   private let sessionQueue = DispatchQueue(label: "ixoskopio.session")
   private let audioQueue = DispatchQueue(label: "ixoskopio.foa")
   private let videoQueue = DispatchQueue(label: "ixoskopio.video")
+  private let depthQueue = DispatchQueue(label: "ixoskopio.depth")
   private let videoOutput = AVCaptureVideoDataOutput()
+  private let depthOutput = AVCaptureDepthDataOutput()
   private let ciContext = CIContext()
-  private var frameRequest: ((UIImage?) -> Void)?
+  private var frameRequests: [Int: (UIImage?) -> Void] = [:]
+  private var frameRequestId = 0
   private let frameLock = NSLock()
-  private var configuredFor: Bool?
+  private var configuredFor: String?
   private(set) var spatial = false
+  private(set) var lidar = false
+  /// Field of view of the picture's long side (degrees) and its long/short ratio.
+  private(set) var longFov: Double = 0
+  private(set) var aspect: Double = 16.0 / 9.0
+  private var depthData: AVDepthData?
+  private let depthLock = NSLock()
 
-  /// Called on the audio queue with the four FOA channels (W, Y, Z, X), frame count and sample rate.
-  var onFOA: (([UnsafePointer<Float>], Int, Double) -> Void)?
+  /// Called on the audio queue with the four FOA channels (W, Y, Z, X), frame count, sample rate and
+  /// when the middle of the buffer was heard (seconds, same clock as the motion sensors).
+  var onFOA: (([UnsafePointer<Float>], Int, Double, Double) -> Void)?
 
   private var chans: [[Float]] = [[], [], [], []]
 
-  /// Starts the camera (and the spatial microphones when available). Calls back with `spatial`.
-  func start(wantSpatial: Bool, done: @escaping (Bool) -> Void) {
+  /// Starts the camera, plus the spatial microphones and the LiDAR when wanted and available.
+  func start(wantSpatial: Bool, wantLidar: Bool, done: @escaping (Bool) -> Void) {
     sessionQueue.async {
-      if self.configuredFor != wantSpatial {
-        self.configure(wantSpatial: wantSpatial)
-        self.configuredFor = wantSpatial
+      let key = "\(wantSpatial)-\(wantLidar)"
+      if self.configuredFor != key {
+        self.configure(wantSpatial: wantSpatial, wantLidar: wantLidar)
+        self.configuredFor = key
       }
       if !self.session.isRunning { self.session.startRunning() }
       done(self.spatial)
     }
   }
 
-  func stop() {
+  func stop(done: (() -> Void)? = nil) {
     sessionQueue.async {
       if self.session.isRunning { self.session.stopRunning() }
+      done?()
     }
   }
 
-  private func configure(wantSpatial: Bool) {
+  /// Camera + LiDAR as one device. The video format must be one that carries depth.
+  private func addLidarCamera() -> Bool {
+    guard let cam = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) else { return false }
+    let usable = cam.formats.filter { f in
+      !f.isVideoBinned && f.supportedDepthDataFormats.contains(where: { d in
+        CMFormatDescriptionGetMediaSubType(d.formatDescription) == kCVPixelFormatType_DepthFloat16
+      })
+    }
+    let width: (AVCaptureDevice.Format) -> Int32 = { CMVideoFormatDescriptionGetDimensions($0.formatDescription).width }
+    guard let format = usable.last(where: { width($0) == 1920 }) ?? usable.min(by: { width($0) < width($1) }),
+          let depthFormat = format.supportedDepthDataFormats.last(where: { d in
+            CMFormatDescriptionGetMediaSubType(d.formatDescription) == kCVPixelFormatType_DepthFloat16
+          }),
+          let input = try? AVCaptureDeviceInput(device: cam) else { return false }
+    session.sessionPreset = .inputPriority
+    guard session.canAddInput(input) else { return false }
+    session.addInput(input)
+    do {
+      try cam.lockForConfiguration()
+      cam.activeFormat = format
+      cam.activeDepthDataFormat = depthFormat
+      cam.unlockForConfiguration()
+    } catch {
+      session.removeInput(input)
+      return false
+    }
+    guard session.canAddOutput(depthOutput) else { session.removeInput(input); return false }
+    session.addOutput(depthOutput)
+    depthOutput.isFilteringEnabled = true
+    depthOutput.alwaysDiscardsLateDepthData = true
+    depthOutput.setDelegate(self, callbackQueue: depthQueue)
+    readOptics(cam)
+    return true
+  }
+
+  private func readOptics(_ cam: AVCaptureDevice) {
+    let d = CMVideoFormatDescriptionGetDimensions(cam.activeFormat.formatDescription)
+    if d.width > 0 && d.height > 0 { aspect = Double(d.width) / Double(d.height) }
+    longFov = Double(cam.activeFormat.videoFieldOfView)
+  }
+
+  private func configure(wantSpatial: Bool, wantLidar: Bool) {
     session.beginConfiguration()
     for input in session.inputs { session.removeInput(input) }
     for output in session.outputs { session.removeOutput(output) }
-    if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+    depthLock.lock(); depthData = nil; depthLock.unlock()
 
-    if let cam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-       let input = try? AVCaptureDeviceInput(device: cam),
-       session.canAddInput(input) {
-      session.addInput(input)
+    lidar = wantLidar && addLidarCamera()
+    if !lidar {
+      if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+      if let cam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+         let input = try? AVCaptureDeviceInput(device: cam),
+         session.canAddInput(input) {
+        session.addInput(input)
+        readOptics(cam)
+      }
     }
 
     // Frames for the "finding photo" (only converted when one is asked for).
@@ -69,6 +129,8 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
         } else if conn.isVideoOrientationSupported {
           conn.videoOrientation = .portrait
         }
+        // Stabilisation moves the picture by itself, which would shift the target.
+        if conn.isVideoStabilizationSupported { conn.preferredVideoStabilizationMode = .off }
       }
     }
 
@@ -78,6 +140,8 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
          let input = try? AVCaptureDeviceInput(device: mic),
          input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
         input.multichannelAudioMode = .firstOrderAmbisonics
+        // The wind filter changes the sound; indoors it only gets in the way.
+        if input.isWindNoiseRemovalSupported { input.isWindNoiseRemovalEnabled = false }
         if session.canAddInput(input) {
           session.addInput(input)
           let output = AVCaptureAudioDataOutput()
@@ -96,21 +160,77 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
     session.commitConfiguration()
   }
 
+  // MARK: - Camera frames
+
   /// Next camera frame as an upright image (nil if the camera isn't running).
   func requestFrame(_ done: @escaping (UIImage?) -> Void) {
     frameLock.lock()
-    let previous = frameRequest
-    frameRequest = done
+    frameRequestId += 1
+    let id = frameRequestId
+    frameRequests[id] = done
     frameLock.unlock()
-    previous?(nil)
     videoQueue.asyncAfter(deadline: .now() + 2) { [weak self] in
       guard let self = self else { return }
       self.frameLock.lock()
-      let stale = self.frameRequest
-      self.frameRequest = nil
+      let stale = self.frameRequests.removeValue(forKey: id)
       self.frameLock.unlock()
       stale?(nil)
     }
+  }
+
+  // MARK: - LiDAR
+
+  func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depthData: AVDepthData,
+                       timestamp: CMTime, connection: AVCaptureConnection) {
+    depthLock.lock()
+    self.depthData = depthData
+    depthLock.unlock()
+  }
+
+  /// Metres to the surface in a direction given in phone axes (x screen right, y screen up, z towards you).
+  /// nil when it is outside the picture or the LiDAR has no answer there (more than about 5 m away).
+  func distance(x: Double, y: Double, z: Double) -> Double? {
+    depthLock.lock()
+    let latest = depthData
+    depthLock.unlock()
+    guard lidar, let latest = latest else { return nil }
+    let forward = -z
+    guard forward > 0.3 else { return nil }
+
+    // The depth picture is sideways (sensor position): its right is the phone's bottom, its down is the phone's left.
+    var u = 0.0, v = 0.0
+    if let cal = latest.cameraCalibrationData {
+      let k = cal.intrinsicMatrix
+      let ref = cal.intrinsicMatrixReferenceDimensions
+      guard ref.width > 0, ref.height > 0 else { return nil }
+      u = (Double(k.columns.2.x) + Double(k.columns.0.x) * (-y) / forward) / Double(ref.width)
+      v = (Double(k.columns.2.y) + Double(k.columns.1.y) * (-x) / forward) / Double(ref.height)
+    } else {
+      guard longFov > 0 else { return nil }
+      let f = 0.5 / tan(longFov / 2 * Double.pi / 180)
+      u = 0.5 + f * (-y) / forward
+      v = 0.5 + f * aspect * (-x) / forward
+    }
+    guard u > 0.01, u < 0.99, v > 0.01, v < 0.99 else { return nil }
+
+    let map = latest.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
+    CVPixelBufferLockBaseAddress(map, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+    let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map), rowBytes = CVPixelBufferGetBytesPerRow(map)
+    let cx = Int(u * Double(w)), cy = Int(v * Double(h)), reach = max(2, w / 60)
+    var found: [Float] = []
+    for row in max(0, cy - reach)...min(h - 1, cy + reach) {
+      let line = base.advanced(by: row * rowBytes).assumingMemoryBound(to: Float32.self)
+      for col in max(0, cx - reach)...min(w - 1, cx + reach) {
+        let d = line[col]
+        if d.isFinite && d > 0.1 && d < 8 { found.append(d) }
+      }
+    }
+    guard found.count > 8 else { return nil }
+    found.sort()
+    // depth is measured along the camera axis; along the slanted line of sight it is longer
+    return Double(found[found.count / 2]) / forward
   }
 
   func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -123,14 +243,16 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
 
   private func handleVideo(_ sampleBuffer: CMSampleBuffer) {
     frameLock.lock()
-    let request = frameRequest
-    frameRequest = nil
+    let waiting = Array(frameRequests.values)
+    frameRequests.removeAll()
     frameLock.unlock()
-    guard let done = request else { return }
-    guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { done(nil); return }
-    let image = CIImage(cvPixelBuffer: pixels)
-    guard let cg = ciContext.createCGImage(image, from: image.extent) else { done(nil); return }
-    done(UIImage(cgImage: cg))
+    if waiting.isEmpty { return }
+    var image: UIImage?
+    if let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
+      let ci = CIImage(cvPixelBuffer: pixels)
+      if let cg = ciContext.createCGImage(ci, from: ci.extent) { image = UIImage(cgImage: cg) }
+    }
+    for done in waiting { done(image) }
   }
 
   // MARK: - FOA buffers → four float arrays
@@ -188,11 +310,18 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
     }
 
     guard let handler = onFOA else { return }
+    // When was this heard? Time since capture, on the session's own clock.
+    var age = 0.03
+    if let clock = session.synchronizationClock {
+      let a = CMTimeGetSeconds(CMClockGetTime(clock)) - CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+      if a.isFinite && a > 0 && a < 0.5 { age = a }
+    }
+    let heardAt = ProcessInfo.processInfo.systemUptime - age + Double(frames) / asbd.mSampleRate / 2
     chans[0].withUnsafeBufferPointer { w in
       chans[1].withUnsafeBufferPointer { y in
         chans[2].withUnsafeBufferPointer { z in
           chans[3].withUnsafeBufferPointer { x in
-            handler([w.baseAddress!, y.baseAddress!, z.baseAddress!, x.baseAddress!], frames, asbd.mSampleRate)
+            handler([w.baseAddress!, y.baseAddress!, z.baseAddress!, x.baseAddress!], frames, asbd.mSampleRate, heardAt)
           }
         }
       }

@@ -22,7 +22,8 @@
     "web": "expo start --web",
     "test:fusion": "node --experimental-transform-types --no-warnings tests/fusion.test.ts",
     "test:spatial": "node --experimental-transform-types --no-warnings tests/spatial.test.ts",
-    "test": "npm run -s test:fusion && npm run -s test:spatial"
+    "test": "npm run -s test:fusion && npm run -s test:spatial",
+    "simulate": "python3 research/simulate.py"
   },
   "private": true
 }
