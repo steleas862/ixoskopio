@@ -20,7 +20,9 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "test:fusion": "node --experimental-transform-types --no-warnings tests/fusion.test.ts"
+    "test:fusion": "node --experimental-transform-types --no-warnings tests/fusion.test.ts",
+    "test:spatial": "node --experimental-transform-types --no-warnings tests/spatial.test.ts",
+    "test": "npm run -s test:fusion && npm run -s test:spatial"
   },
   "private": true
 }

@@ -3,63 +3,44 @@ import AVFoundation
 import Accelerate
 import CoreMotion
 import SoundAnalysis
+import UIKit
 import simd
 
-// Ηχοσκόπιο — stereo direction engine.
+// Ηχοσκόπιο — direction engine.
 //
-// 1. Stereo: Apple's stereo capture from the built-in microphones (iOS 14+, supported iPhones):
-//    AVAudioSession data source + `.stereo` polar pattern + input orientation.
-//    Every audio buffer (~43 ms) it measures, inside the chosen frequency band:
-//      • ILD – level difference left vs right (dB, + = louder on the left)
-//      • ITD – time difference via cross-correlation (ms, + = reached the left first)
-//    and turns them into an angle: −90° = far left, 0° = straight ahead, +90° = far right.
-// 2. Motion: CoreMotion gives where the camera points (heading, pitch) and where the
-//    microphones' left–right axis points, so JavaScript can pin the source to a fixed
-//    direction in the room while the phone turns (and tell front from back).
-// 3. Sound type: Apple's built-in sound classifier (SoundAnalysis) names what it hears.
-//
-// Events to JavaScript: "onDirection" (~23/s), "onMotion" (~30/s), "onSound" (~2/s).
-
-private struct Biquad {
-  var b0: Float = 1, b1: Float = 0, b2: Float = 0, a1: Float = 0, a2: Float = 0
-  var z1: Float = 0, z2: Float = 0
-
-  static func make(lowPass: Bool, freq: Double, sampleRate: Double) -> Biquad {
-    let f = min(freq, sampleRate * 0.45)
-    let w0 = 2 * Double.pi * f / sampleRate
-    let cosw = cos(w0), alpha = sin(w0) / (2 * 0.7071)
-    let a0 = 1 + alpha
-    var q = Biquad()
-    if lowPass {
-      q.b0 = Float((1 - cosw) / 2 / a0); q.b1 = Float((1 - cosw) / a0); q.b2 = q.b0
-    } else {
-      q.b0 = Float((1 + cosw) / 2 / a0); q.b1 = Float(-(1 + cosw) / a0); q.b2 = q.b0
-    }
-    q.a1 = Float(-2 * cosw / a0); q.a2 = Float((1 - alpha) / a0)
-    return q
-  }
-
-  // Transposed direct form II. `y` may be the same memory as `x`.
-  mutating func run(_ x: UnsafePointer<Float>, _ y: UnsafeMutablePointer<Float>, _ n: Int) {
-    var s1 = z1, s2 = z2
-    for i in 0..<n {
-      let xi = x[i]
-      let yi = b0 * xi + s1
-      s1 = b1 * xi - a1 * yi + s2
-      s2 = b2 * xi - a2 * yi
-      y[i] = yi
-    }
-    z1 = s1; z2 = s2
-  }
-}
+// Two ways to hear direction, the best one available is used:
+//  A. SPATIAL (iPhone 16 Pro and later, iOS 26+): all built-in microphones as 4-channel
+//     First-Order Ambisonics (W omni + X front, Y left, Z up). The acoustic intensity
+//     vector (W·X, W·Y, W·Z) points at the source in 3D, instantly: front/back and up/down too.
+//     Event: "onSpatial" (~25/s).
+//  B. STEREO fallback: AVAudioSession stereo polar pattern, left/right level and time difference.
+//     Event: "onDirection" (~23/s).
+// Plus:
+//  • Motion (CoreMotion, gyro only): where the phone points, to pin the source in the room. "onMotion" (30/s).
+//  • Sound type (SoundAnalysis): what is heard. "onSound" (~2/s).
+//  • Spectrum (FFT): 48 bands + strongest tone, for tone lock. "onSpectrum" (~8/s).
+//  • Camera: ScopePreviewView shows the back camera from the same capture session as the microphones.
+//  • snapshot(): camera frame + target + readings, saved to Photos.
 
 /// Where the phone points, in a room-fixed frame (z up, heading clockwise, arbitrary zero).
 private struct Pose {
   var heading: Double = 0   // degrees, where the back camera points
   var pitch: Double = 0     // degrees, + = camera tilted up
-  var axisX: Double = 1     // microphones' left→right axis, horizontal components
-  var axisY: Double = 0
+  var right = simd_double3(1, 0, 0)    // screen right, in the room frame
+  var up = simd_double3(0, 0, 1)       // screen up, in the room frame
+  var forward = simd_double3(0, 1, 0)  // back camera, in the room frame
   var valid = false
+
+  func dict() -> [String: Any?] {
+    [
+      "heading": heading, "pitch": pitch,
+      "axisX": right.x, "axisY": right.y,
+      "rx": right.x, "ry": right.y, "rz": right.z,
+      "ux": up.x, "uy": up.y, "uz": up.z,
+      "fx": forward.x, "fy": forward.y, "fz": forward.z,
+      "poseValid": valid
+    ]
+  }
 }
 
 private final class SoundObserver: NSObject, SNResultsObserving {
@@ -75,26 +56,38 @@ private final class SoundObserver: NSObject, SNResultsObserving {
 }
 
 public class StereoDirectionModule: Module {
+  // ---------- stereo fallback ----------
   private var engine: AVAudioEngine?
   private var sampleRate: Double = 48000
   private var stereo = false
   private var channels = 1
-
-  // band filters: high-pass then low-pass, one pair per channel
   private var hpL = Biquad(), lpL = Biquad(), hpR = Biquad(), lpR = Biquad()
-  private var band: (Double, Double) = (80, 12000)
-  private var pendingBand: (Double, Double)?
-  private let lock = NSLock()
-
   private var bufL = [Float](), bufR = [Float](), corrVals = [Float]()
   private var noiseFloor: Double = -60
-
   // How many dB of left/right difference count as "fully to one side".
   private let ildFull: Double = 9
   // Largest time difference we search for (0.6 ms ≈ 20 cm of air).
   private let maxLagSeconds: Double = 0.0006
 
-  // motion
+  // ---------- shared band ----------
+  private var band: (Double, Double) = (150, 10000)
+  private var pendingBand: (Double, Double)?
+  private var pendingSpatialBand: (Double, Double)?
+  private let lock = NSLock()
+
+  // ---------- spatial ----------
+  private var spatial = false
+  private var spHP = [Biquad](repeating: Biquad(), count: 4)
+  private var spLP = [Biquad](repeating: Biquad(), count: 4)
+  private var spRate: Double = 0
+  private var spBuf: [[Float]] = [[], [], [], []]
+  private var spIx = 0.0, spIy = 0.0, spIz = 0.0, spEw = 0.0, spEd = 0.0, spN = 0
+  private var spNoise: Double = -60
+
+  // ---------- spectrum ----------
+  private let spectrum = SpectrumMeter()
+
+  // ---------- motion ----------
   private let motion = CMMotionManager()
   private let motionQueue: OperationQueue = {
     let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.name = "ixoskopio.motion"; return q
@@ -105,9 +98,10 @@ public class StereoDirectionModule: Module {
   private var convention = 0
   private var lastMotionEmit: TimeInterval = 0
 
-  // sound recognition
+  // ---------- sound recognition ----------
   private var analyzer: SNAudioStreamAnalyzer?
   private var monoFormat: AVAudioFormat?
+  private var analyzerRate: Double = 0
   private var framePosition: AVAudioFramePosition = 0
   private let analysisQueue = DispatchQueue(label: "ixoskopio.analysis")
   private let soundObserver = SoundObserver()
@@ -115,21 +109,40 @@ public class StereoDirectionModule: Module {
   public func definition() -> ModuleDefinition {
     Name("StereoDirection")
 
-    Events("onDirection", "onMotion", "onSound")
+    Events("onDirection", "onSpatial", "onMotion", "onSound", "onSpectrum")
 
-    AsyncFunction("start") { () -> [String: Any] in
-      try self.startEngine()
+    View(ScopePreviewView.self) {}
+
+    // wantSpatial: use all microphones (4-channel spatial) when the iPhone supports it; false forces stereo.
+    AsyncFunction("start") { (wantSpatial: Bool?, promise: Promise) in
       self.startMotion()
-      return [
-        "stereo": self.stereo,
-        "channels": self.channels,
-        "sampleRate": self.sampleRate,
-        "motion": self.motion.isDeviceMotionAvailable,
-        "recognition": self.analyzer != nil
-      ]
+      let hub = CaptureHub.shared
+      hub.onFOA = { [weak self] ch, n, sr in self?.processSpatial(ch, n, sr) }
+      hub.start(wantSpatial: wantSpatial ?? true) { spatial in
+        if spatial { self.stopEngine() }
+        self.spatial = spatial
+        var engineError: String?
+        if !spatial {
+          do { try self.startEngine() } catch { engineError = error.localizedDescription }
+        }
+        if let message = engineError {
+          promise.reject("ERR_MICROPHONE", message)
+          return
+        }
+        let result: [String: Any] = [
+          "spatial": spatial,
+          "stereo": self.stereo,
+          "channels": spatial ? 4 : self.channels,
+          "sampleRate": self.sampleRate,
+          "motion": self.motion.isDeviceMotionAvailable,
+          "recognition": true
+        ]
+        promise.resolve(result)
+      }
     }
 
     AsyncFunction("stop") {
+      CaptureHub.shared.stop()
       self.stopEngine()
       self.motion.stopDeviceMotionUpdates()
     }
@@ -137,10 +150,38 @@ public class StereoDirectionModule: Module {
     Function("setBand") { (low: Double, high: Double) in
       self.lock.lock()
       self.pendingBand = (low, high)
+      self.pendingSpatialBand = (low, high)
       self.lock.unlock()
     }
 
+    Function("getSetting") { (key: String) -> String? in
+      UserDefaults.standard.string(forKey: "ixoskopio." + key)
+    }
+
+    Function("setSetting") { (key: String, value: String?) in
+      UserDefaults.standard.set(value, forKey: "ixoskopio." + key)
+    }
+
+    // Finding photo: camera frame + target + text lines → Photos.
+    AsyncFunction("snapshot") { (targetX: Double?, targetY: Double?, viewWidth: Double, viewHeight: Double, lines: [String], promise: Promise) in
+      CaptureHub.shared.requestFrame { image in
+        guard let image = image else {
+          promise.reject("ERR_NO_FRAME", "Η κάμερα δεν έδωσε εικόνα.")
+          return
+        }
+        var target: CGPoint?
+        if let x = targetX, let y = targetY { target = CGPoint(x: x, y: y) }
+        let out = Snapshot.render(image: image, target: target,
+                                  view: CGSize(width: viewWidth, height: viewHeight), lines: lines)
+        DispatchQueue.main.async {
+          UIImageWriteToSavedPhotosAlbum(out, nil, nil, nil)
+          promise.resolve(true)
+        }
+      }
+    }
+
     OnDestroy {
+      CaptureHub.shared.stop()
       self.stopEngine()
       self.motion.stopDeviceMotionUpdates()
     }
@@ -171,17 +212,18 @@ public class StereoDirectionModule: Module {
 
     let forward = toRoom(simd_double3(0, 0, -1))   // back camera
     let right = toRoom(simd_double3(1, 0, 0))      // right edge of the screen = stereo right
+    let up = toRoom(simd_double3(0, 1, 0))         // top edge of the screen
     var heading = atan2(forward.x, forward.y) * 180 / Double.pi
     if heading < 0 { heading += 360 }
     let pitch = asin(max(-1, min(1, forward.z))) * 180 / Double.pi
 
-    let p = Pose(heading: heading, pitch: pitch, axisX: right.x, axisY: right.y, valid: true)
+    let p = Pose(heading: heading, pitch: pitch, right: right, up: up, forward: forward, valid: true)
     poseLock.lock(); pose = p; poseLock.unlock()
 
     let now = ProcessInfo.processInfo.systemUptime
     if now - lastMotionEmit >= 1.0 / 30.0 {
       lastMotionEmit = now
-      let payload: [String: Any?] = ["heading": p.heading, "pitch": p.pitch, "axisX": p.axisX, "axisY": p.axisY]
+      let payload = p.dict()
       DispatchQueue.main.async { [weak self] in self?.sendEvent("onMotion", payload) }
     }
   }
@@ -191,7 +233,69 @@ public class StereoDirectionModule: Module {
     return pose
   }
 
-  // MARK: - Audio session + engine
+  // MARK: - A. Spatial (FOA) analysis — runs on the capture audio queue
+
+  private func processSpatial(_ ch: [UnsafePointer<Float>], _ n: Int, _ sr: Double) {
+    lock.lock()
+    let newBand = pendingSpatialBand
+    pendingSpatialBand = nil
+    lock.unlock()
+    if let b = newBand { band = b }
+    if newBand != nil || sr != spRate {
+      spRate = sr
+      for c in 0..<4 {
+        spHP[c] = Biquad.make(lowPass: false, freq: band.0, sampleRate: sr)
+        spLP[c] = Biquad.make(lowPass: true, freq: band.1, sampleRate: sr)
+      }
+    }
+    for c in 0..<4 where spBuf[c].count < n { spBuf[c] = [Float](repeating: 0, count: n) }
+    for c in 0..<4 {
+      spBuf[c].withUnsafeMutableBufferPointer { p in
+        spHP[c].run(ch[c], p.baseAddress!, n)
+        spLP[c].run(p.baseAddress!, p.baseAddress!, n)
+      }
+    }
+
+    // channel order W, Y, Z, X
+    let len = vDSP_Length(n)
+    var ww: Float = 0, wy: Float = 0, wz: Float = 0, wx: Float = 0, yy: Float = 0, zz: Float = 0, xx: Float = 0
+    vDSP_svesq(spBuf[0], 1, &ww, len)
+    vDSP_dotpr(spBuf[0], 1, spBuf[1], 1, &wy, len)
+    vDSP_dotpr(spBuf[0], 1, spBuf[2], 1, &wz, len)
+    vDSP_dotpr(spBuf[0], 1, spBuf[3], 1, &wx, len)
+    vDSP_svesq(spBuf[1], 1, &yy, len)
+    vDSP_svesq(spBuf[2], 1, &zz, len)
+    vDSP_svesq(spBuf[3], 1, &xx, len)
+    spIx += Double(wx); spIy += Double(wy); spIz += Double(wz)
+    spEw += Double(ww); spEd += Double(xx + yy + zz); spN += n
+
+    // the omni channel W, unfiltered: sound type + spectrum
+    feedRecognition(ch[0], n, sr)
+    if let s = spectrum.push(ch[0], n, sr) {
+      DispatchQueue.main.async { [weak self] in self?.sendEvent("onSpectrum", s) }
+    }
+
+    if Double(spN) < 0.04 * sr { return }  // one reading every ~40 ms
+
+    let i = (spIx * spIx + spIy * spIy + spIz * spIz).squareRoot()
+    let level = 10 * log10(spEw / Double(spN) + 1e-12)
+    // 1 = a single clear source, 0 = sound coming from everywhere (echoes, noise)
+    let directness = max(0, min(1, i / ((spEw * spEd).squareRoot() + 1e-12)))
+    spNoise = level < spNoise ? spNoise + (level - spNoise) * 0.3 : spNoise + 0.02
+    let loud = max(0, min(1, (level - spNoise - 3) / 12))
+    let inv = i > 0 ? 1 / i : 0
+    var payload = currentPose().dict()
+    payload["x"] = spIx * inv   // front
+    payload["y"] = spIy * inv   // left
+    payload["z"] = spIz * inv   // up
+    payload["directness"] = directness
+    payload["level"] = level
+    payload["confidence"] = loud * directness
+    spIx = 0; spIy = 0; spIz = 0; spEw = 0; spEd = 0; spN = 0
+    DispatchQueue.main.async { [weak self] in self?.sendEvent("onSpatial", payload) }
+  }
+
+  // MARK: - B. Stereo fallback (AVAudioEngine)
 
   private func startEngine() throws {
     stopEngine()
@@ -234,7 +338,6 @@ public class StereoDirectionModule: Module {
     channels = Int(format.channelCount)
     stereo = stereo && channels >= 2
     resetFilters(band)
-    startRecognition()
 
     input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
       self?.process(buffer)
@@ -248,6 +351,7 @@ public class StereoDirectionModule: Module {
     if let an = analyzer {
       analysisQueue.async { an.completeAnalysis() }
       analyzer = nil
+      analyzerRate = 0
     }
     guard let engine = engine else { return }
     engine.inputNode.removeTap(onBus: 0)
@@ -265,45 +369,48 @@ public class StereoDirectionModule: Module {
 
   // MARK: - Sound recognition
 
-  private func startRecognition() {
-    analyzer = nil
-    guard let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else { return }
-    do {
-      let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
-      request.overlapFactor = 0.5
-      let an = SNAudioStreamAnalyzer(format: mono)
-      soundObserver.onResult = { [weak self] id, confidence in
-        let payload: [String: Any?] = ["id": id, "confidence": confidence]
-        DispatchQueue.main.async { self?.sendEvent("onSound", payload) }
+  private func feedRecognition(_ mono: UnsafePointer<Float>, _ n: Int, _ rate: Double) {
+    if analyzer == nil || analyzerRate != rate {
+      guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false) else { return }
+      do {
+        let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
+        request.overlapFactor = 0.5
+        let an = SNAudioStreamAnalyzer(format: fmt)
+        soundObserver.onResult = { [weak self] id, confidence in
+          let payload: [String: Any?] = ["id": id, "confidence": confidence]
+          DispatchQueue.main.async { self?.sendEvent("onSound", payload) }
+        }
+        try an.add(request, withObserver: soundObserver)
+        analyzer = an
+        monoFormat = fmt
+        analyzerRate = rate
+        framePosition = 0
+      } catch {
+        analyzer = nil
+        return
       }
-      try an.add(request, withObserver: soundObserver)
-      analyzer = an
-      monoFormat = mono
-      framePosition = 0
-    } catch {
-      analyzer = nil
     }
-  }
-
-  private func feedRecognition(_ data: UnsafePointer<UnsafeMutablePointer<Float>>, _ n: Int) {
-    guard let an = analyzer, let mono = monoFormat,
-          let copy = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: AVAudioFrameCount(n)),
+    guard let an = analyzer, let fmt = monoFormat,
+          let copy = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n)),
           let dst = copy.floatChannelData else { return }
     copy.frameLength = AVAudioFrameCount(n)
-    memcpy(dst[0], data[0], n * MemoryLayout<Float>.size)
+    memcpy(dst[0], mono, n * MemoryLayout<Float>.size)
     let pos = framePosition
     framePosition += AVAudioFramePosition(n)
     analysisQueue.async { an.analyze(copy, atAudioFramePosition: pos) }
   }
 
-  // MARK: - Analysis (runs on the audio thread)
+  // MARK: - Stereo analysis (runs on the audio engine thread)
 
   private func process(_ buffer: AVAudioPCMBuffer) {
     guard let data = buffer.floatChannelData else { return }
     let n = Int(buffer.frameLength)
     if n < 256 { return }
 
-    feedRecognition(data, n)
+    feedRecognition(data[0], n, sampleRate)
+    if let s = spectrum.push(data[0], n, sampleRate) {
+      DispatchQueue.main.async { [weak self] in self?.sendEvent("onSpectrum", s) }
+    }
 
     lock.lock()
     if let b = pendingBand { pendingBand = nil; lock.unlock(); resetFilters(b) } else { lock.unlock() }
@@ -361,21 +468,14 @@ public class StereoDirectionModule: Module {
     let itdAngle = -asin(max(-1, min(1, lag / Double(maxLag)))) * 180 / Double.pi
     let angle = corr > 0.6 ? 0.6 * ildAngle + 0.4 * itdAngle : ildAngle
 
-    let p = currentPose()
-    let payload: [String: Any?] = [
-      "angle": angle,
-      "confidence": conf,
-      "level": level,
-      "ild": ild,
-      "itdMs": lag / sampleRate * 1000,
-      "correlation": corr,
-      "stereo": stereo,
-      "heading": p.heading,
-      "pitch": p.pitch,
-      "axisX": p.axisX,
-      "axisY": p.axisY,
-      "poseValid": p.valid
-    ]
+    var payload = currentPose().dict()
+    payload["angle"] = angle
+    payload["confidence"] = conf
+    payload["level"] = level
+    payload["ild"] = ild
+    payload["itdMs"] = lag / sampleRate * 1000
+    payload["correlation"] = corr
+    payload["stereo"] = stereo
     DispatchQueue.main.async { [weak self] in
       self?.sendEvent("onDirection", payload)
     }
