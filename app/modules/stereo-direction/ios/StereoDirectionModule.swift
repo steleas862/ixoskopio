@@ -21,6 +21,7 @@ import simd
 //  • LiDAR: metres to whatever is at the source. Comes with "onSpatial".
 //  • Sound type (SoundAnalysis): what is heard. "onSound" (~2/s).
 //  • Spectrum (FFT): 48 bands + strongest tone, for tone lock. "onSpectrum" (~8/s).
+//  • Leak mode: hiss level against a zero taken away from the pipes (IxHiss.c). "onHiss" (~12/s).
 //  • Camera: ScopePreviewView shows the back camera from the same capture session as the microphones.
 //  • look(): what object the camera sees at a point (Vision).
 //  • snapshot(): camera frame + target + readings, saved to Photos.
@@ -100,6 +101,11 @@ public class StereoDirectionModule: Module {
   private var distances: [Int: Double] = [:]
   private var recorder: Recorder?
   private var pendingReset = false
+  private var ixHiss: OpaquePointer?        // IxHiss, used only on the audio queue
+  private var ixHissRate: Double = 0
+  private var pendingHiss: Double?
+  private var hissBuf = [Float](repeating: 0, count: 8)
+  private var hissCount = 0
 
   // ---------- spectrum ----------
   private let spectrum = SpectrumMeter()
@@ -128,7 +134,7 @@ public class StereoDirectionModule: Module {
   public func definition() -> ModuleDefinition {
     Name("StereoDirection")
 
-    Events("onDirection", "onSpatial", "onMotion", "onSound", "onSpectrum")
+    Events("onDirection", "onSpatial", "onMotion", "onSound", "onSpectrum", "onHiss")
 
     View(ScopePreviewView.self) {}
 
@@ -136,6 +142,8 @@ public class StereoDirectionModule: Module {
     // wantLidar: measure distance with the LiDAR scanner when there is one.
     // wantAR: run ARKit too, so the phone's position in the room is known.
     AsyncFunction("start") { (wantSpatial: Bool?, wantLidar: Bool?, wantAR: Bool?, promise: Promise) in
+      // vibrations are switched off by iOS while recording, unless asked for
+      try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
       let hub = CaptureHub.shared
       hub.onFOA = { [weak self] ch, n, sr, t in self?.processSpatial(ch, n, sr, t) }
       hub.onArPose = { [weak self] m, placed, t in self?.handleArPose(m, placed, t) }
@@ -216,6 +224,13 @@ public class StereoDirectionModule: Module {
       self.lock.lock()
       self.pendingBand = (low, high)
       self.pendingSpatialBand = (low, high)
+      self.lock.unlock()
+    }
+
+    // Leak mode: zero the hiss meter for this many seconds and start sending "onHiss"; 0 turns it off.
+    Function("hiss") { (zeroSeconds: Double) in
+      self.lock.lock()
+      self.pendingHiss = zeroSeconds
       self.lock.unlock()
     }
 
@@ -380,6 +395,8 @@ public class StereoDirectionModule: Module {
       DispatchQueue.global(qos: .utility).async { r.finish() }
     }
 
+    feedHiss(ch[0], n, sr, heardAt)
+
     let ready = p.valid
       ? ix_feed(core, ch[0], ch[1], ch[2], ch[3], Int32(n), m)
       : ix_feed(core, ch[0], ch[1], ch[2], ch[3], Int32(n), nil)
@@ -415,6 +432,38 @@ public class StereoDirectionModule: Module {
     payload["clarity"] = Double(ix_clarity(core))
     payload["tonal"] = Double(ix_tonal(core))
     DispatchQueue.main.async { [weak self] in self?.sendEvent("onSpatial", payload) }
+  }
+
+  // MARK: - Leak mode — runs on the capture audio queue
+
+  private func feedHiss(_ w: UnsafePointer<Float>, _ n: Int, _ sr: Double, _ heardAt: TimeInterval) {
+    lock.lock()
+    let wish = pendingHiss
+    pendingHiss = nil
+    lock.unlock()
+    if let seconds = wish {
+      if let old = ixHiss { ix_hiss_destroy(old); ixHiss = nil }
+      if seconds > 0, let fresh = ix_hiss_create(sr) {
+        ix_hiss_zero(fresh, seconds)
+        ixHiss = fresh
+        ixHissRate = sr
+      }
+    }
+    guard let meter = ixHiss else { return }
+    if ixHissRate != sr { return }
+    guard ix_hiss_feed(meter, w, Int32(n)) == 1 else { return }
+    hissCount += 1
+    if hissCount % 4 != 0 { return }
+
+    // the reading is a median of the last 0.3 s: match it with where the phone was in the middle of it
+    var payload = poseAt(heardAt - 0.15).dict()
+    payload["zeroing"] = Double(max(0, ix_hiss_zeroing(meter)))
+    let known = ix_hiss_read(meter, &hissBuf) == 1
+    payload["over"] = known ? Double(hissBuf[0]) : 0
+    payload["least"] = known ? Double(hissBuf[1]) : 0
+    payload["zones"] = known ? hissBuf[2..<7].map { Double($0) } : [0, 0, 0, 0, 0]
+    if let d = CaptureHub.shared.distance(x: 0, y: 0, z: -1) { payload["ahead"] = d }
+    DispatchQueue.main.async { [weak self] in self?.sendEvent("onHiss", payload) }
   }
 
   // MARK: - B. Stereo fallback (AVAudioEngine)

@@ -20,6 +20,7 @@ class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
     return [];
   }
   setBand(_low: number, _high: number) {}
+  hiss(_zeroSeconds: number) {}
   getSetting(_key: string): string | null {
     return null;
   }

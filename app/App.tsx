@@ -14,12 +14,13 @@ import { useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 
-import StereoDirection, { ScopePreview, type Pose, type SpectrumEvent, type StartResult } from './modules/stereo-direction';
+import StereoDirection, { ScopePreview, type HissEvent, type Pose, type SpectrumEvent, type StartResult } from './modules/stereo-direction';
 import { BearingFusion, pickTarget, wrap180 } from './lib/fusion';
+import { LeakMap, Trend, heatOf, tickEvery } from './lib/leak';
 import { soundName } from './lib/sounds';
 import {
   Coverage, focalLength, headingOf, normalize, pickMain, place, roomToDevice, spotIsGood,
-  type Placement, type Source, type Spot, type Vec,
+  type Placement, type Side, type Source, type Spot, type Vec,
 } from './lib/spatial';
 import { thingName } from './lib/things';
 
@@ -49,6 +50,19 @@ const AHEAD = 8;
 /** Compass tape: pixels per degree. */
 const PPD = 3;
 const D = Math.PI / 180;
+
+/** Leak mode: seconds of zeroing. */
+const ZERO_S = 4;
+/** Teaching the microphones: seconds. */
+const LEARN_S = 75;
+const TURN: Record<Side, string> = {
+  front: 'ΔΕΙΞΕ ΤΟ ΗΧΕΙΟ ΜΕ ΤΗΝ ΚΑΜΕΡΑ',
+  back: 'ΓΥΡΝΑ ΤΗΝ ΟΘΟΝΗ ΠΡΟΣ ΤΟ ΗΧΕΙΟ',
+  top: 'ΔΕΙΞΕ ΤΟ ΗΧΕΙΟ ΜΕ ΤΗΝ ΠΑΝΩ ΑΚΡΗ',
+  bottom: 'ΔΕΙΞΕ ΤΟ ΗΧΕΙΟ ΜΕ ΤΗΝ ΚΑΤΩ ΑΚΡΗ',
+  left: 'ΓΥΡΝΑ ΤΟ ΑΡΙΣΤΕΡΟ ΠΛΑΪ ΣΤΟ ΗΧΕΙΟ',
+  right: 'ΓΥΡΝΑ ΤΟ ΔΕΞΙ ΠΛΑΪ ΣΤΟ ΗΧΕΙΟ',
+};
 
 const fromAngles = (h: number, e: number): Vec => [Math.sin(h * D) * Math.cos(e * D), Math.cos(h * D) * Math.cos(e * D), Math.sin(e * D)];
 const pad = (n: number, w = 2) => String(Math.round(n)).padStart(w, '0');
@@ -82,7 +96,7 @@ function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
           <View key={i} style={[s.hazardBar, { left: i * 22 - 10 }]} />
         ))}
       </View>
-      <Text style={s.cls}>// ΑΚΟΥΣΤΙΚΟΣ ΕΝΤΟΠΙΣΜΟΣ · MK-6</Text>
+      <Text style={s.cls}>// ΑΚΟΥΣΤΙΚΟΣ ΕΝΤΟΠΙΣΜΟΣ · MK-7</Text>
       <Text style={s.title} numberOfLines={1} adjustsFontSizeToFit>
         ΗΧΟΣΚΟΠΙΟ
       </Text>
@@ -96,6 +110,7 @@ function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
           'Κούνα αργά το κινητό δεξιά-αριστερά στην αρχή, για να καταλάβει το δωμάτιο.',
           'Περπάτα 1 με 2 μέτρα στο πλάι όσο ακούγεται ο ήχος. Το κόκκινο σημάδι καρφώνεται στο σημείο. Ο κύκλος δείχνει πόσο σίγουρο είναι.',
           'Για έναν συγκεκριμένο ήχο πάτα πάνω στο φάσμα, στον τόνο του: θα ακούει μόνο αυτόν. Με το ΦΩΤΟ κρατάς το εύρημα.',
+          'Για διαρροή σε σωλήνα πάτα ΔΙΑΡΡΟΗ: μετράει το σφύριγμα που δεν ακούς και βάφει την εικόνα εκεί που δυναμώνει.',
         ].map((t, i) => (
           <View key={i} style={s.step}>
             <Text style={s.stepNo}>0{i + 1}</Text>
@@ -147,12 +162,16 @@ type Ui = {
   share: number; // learning: directions covered, 0..1
   left: number; // recording: seconds left
   dots: { x: number; y: number; on: boolean; now: boolean }[];
+  turnTo: string | null; // learning: which side of the phone is missing
+  hiss: { zeroing: number; over: number; least: number; best: number; trend: number } | null;
+  heat: { id: string; x: number; y: number; r: number; heat: 0 | 1 | 2 }[]; // leak mode: dots on the picture
 };
 
 const EMPTY_UI: Ui = {
   heard: false, fixed: false, ambiguous: true, inView: false, off: 0, turn: 0, tilt: 0, dirX: 1, dirY: 0, strength: 0,
   level: -90, heading: 0, sound: null, bands: [], peakHz: 0, alive: false, tonal: false,
   distance: null, spread: 20, age: 0, seen: null, others: [], spot: false, places: 0, err: 0, share: 0, left: 0, dots: [],
+  turnTo: null, hiss: null, heat: [],
 };
 
 function Scope() {
@@ -166,6 +185,7 @@ function Scope() {
   const [menu, setMenu] = useState(false);
   const [learn, setLearn] = useState(0); // 0 off, 1 aim at the loudspeaker, 2 recording
   const [rec, setRec] = useState(0); // 0 off, 1 aim, 2 recording
+  const [leak, setLeak] = useState(0); // 0 off, 1 instructions, 2 measuring (zeroing first)
   const [probe, setProbe] = useState<string | null>(null); // result card
   const [toast, setToast] = useState<string | null>(null);
   const [ui, setUi] = useState<Ui>(EMPTY_UI);
@@ -192,6 +212,11 @@ function Scope() {
   const spectrum = useRef<SpectrumEvent | null>(null);
   const coverage = useRef<{ map: Coverage; source: Vec } | null>(null);
   const recEnds = useRef(0);
+  const hiss = useRef<HissEvent | null>(null);
+  const leakMap = useRef(new LeakMap()).current;
+  const trend = useRef({ calc: new Trend(), now: 0 }).current;
+  const lastAhead = useRef({ d: 0.25, at: 0 });
+  const lastTick = useRef(0);
   const startedAt = useRef(0);
   const placement = useRef<Placement | null>(null);
   const locked = useRef(false);
@@ -345,6 +370,23 @@ function Scope() {
       StereoDirection.addListener('onSpectrum', (e) => {
         spectrum.current = e;
       }),
+
+      // leak mode
+      StereoDirection.addListener('onHiss', (e) => {
+        hiss.current = e;
+        if (e.zeroing > 0) return;
+        const t = now();
+        trend.now = trend.calc.add(t, e.over);
+        if (e.ahead) lastAhead.current = { d: e.ahead, at: t };
+        // closer than the LiDAR can measure: the surface is right in front
+        const d = t - lastAhead.current.at < 400 ? lastAhead.current.d : 0.15;
+        if (e.placed && e.over >= e.least) leakMap.add([e.px + e.fx * d, e.py + e.fy * d, e.pz + e.fz * d], e.over);
+        const every = tickEvery(e.over, e.least);
+        if (every && t - lastTick.current >= every) {
+          lastTick.current = t;
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        }
+      }),
     ];
     return () => subs.forEach((x) => x.remove());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -364,7 +406,7 @@ function Scope() {
     setRec(2);
     recEnds.current = Date.now() + 10000;
     try {
-      const name = await StereoDirection.record('test', 10, pointAhead());
+      const name = await StereoDirection.record(leak ? 'leak' : 'test', 10, pointAhead());
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       saved(name);
     } catch (e: any) {
@@ -381,11 +423,11 @@ function Scope() {
       return;
     }
     coverage.current = { map: new Coverage(), source: at };
-    recEnds.current = Date.now() + 60000;
+    recEnds.current = Date.now() + LEARN_S * 1000;
     setLearn(2);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
-      const name = await StereoDirection.record('learn', 60, at);
+      const name = await StereoDirection.record('learn', LEARN_S, at);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       saved(name);
     } catch (e: any) {
@@ -393,6 +435,22 @@ function Scope() {
     }
     coverage.current = null;
     setLearn(0);
+  };
+
+  // ---------- leak mode ----------
+  const zeroNow = () => {
+    leakMap.clear();
+    hiss.current = null;
+    trend.calc = new Trend();
+    trend.now = 0;
+    StereoDirection.hiss(ZERO_S);
+    setLeak(2);
+  };
+  const endLeak = () => {
+    StereoDirection.hiss(0);
+    hiss.current = null;
+    leakMap.clear();
+    setLeak(0);
   };
 
   // ---------- what the camera sees at the source: every 2.5 seconds ----------
@@ -442,7 +500,22 @@ function Scope() {
           const o = place([q.x, q.y, q.z], p, f, cx, cy, W, H - 230);
           if (o.inView) others.push({ id: q.id, x: o.x, y: o.y });
         }
+      const hs = hiss.current;
+      const heat: Ui['heat'] = [];
+      if (hs && p?.placed && leakMap.best)
+        for (const d of leakMap.top(70)) {
+          const v: Vec = [d.p[0] - p.px, d.p[1] - p.py, d.p[2] - p.pz];
+          const o = place(normalize(v), p, f, cx, cy, W, H - 230);
+          if (!o.inView) continue;
+          const r = Math.max(4, Math.min(22, (f * 0.016) / Math.max(0.1, Math.hypot(...v))));
+          heat.push({ id: d.p.map((q) => q.toFixed(3)).join(), x: o.x, y: o.y, r, heat: heatOf(d.over, leakMap.best.over) });
+        }
+      heat.reverse(); // the strongest are drawn last, on top
+      const side = cov?.map.next() ?? null;
       setUi({
+        turnTo: side ? TURN[side] : null,
+        hiss: hs ? { zeroing: hs.zeroing, over: hs.over, least: hs.least, best: leakMap.best?.over ?? 0, trend: trend.now } : null,
+        heat,
         heard: !!pl,
         fixed: spatialMode.current ? spatialFixed : !!stereoTarget.current,
         ambiguous: spatialMode.current ? false : stereoTarget.current ? stereoTarget.current.ambiguous : true,
@@ -489,7 +562,7 @@ function Scope() {
   const spW = W - 40;
   const onSpectrumTap = (x: number) => {
     const bands = spectrum.current?.bands;
-    if (!bands || !bands.length || !Number.isFinite(x)) return;
+    if (leak || !bands || !bands.length || !Number.isFinite(x)) return;
     const n = bands.length;
     const i = Math.max(0, Math.min(n - 1, Math.floor((x / spW) * n)));
     // snap to the loudest band nearby
@@ -513,6 +586,21 @@ function Scope() {
     const d = new Date();
     const stamp = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     const lines = [`ΗΧΟΣΚΟΠΙΟ · ${stamp}`];
+    if (leak && ui.hiss) {
+      const b = leakMap.best;
+      lines.push(`ΣΦΥΡΙΓΜΑ 7-17 kHz: +${pad(Math.max(0, ui.hiss.over), 1)} dB ΤΩΡΑ · +${pad(Math.max(0, ui.hiss.best), 1)} dB ΤΟ ΜΕΓΙΣΤΟ`);
+      lines.push('ΘΕΛΕΙ ΕΠΙΒΕΒΑΙΩΣΗ ΜΕ ΣΑΠΟΥΝΑΔΑ Ή ΑΝΙΧΝΕΥΤΗ');
+      const q = pose.current;
+      const o = b && q?.placed ? place(normalize([b.p[0] - q.px, b.p[1] - q.py, b.p[2] - q.pz]), q, f, cx, cy, W, H - 230) : null;
+      try {
+        await StereoDirection.snapshot(o?.inView ? o.x : null, o?.inView ? o.y : null, W, H, lines);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        say('ΑΠΟΘΗΚΕΥΤΗΚΕ ΣΤΙΣ ΦΩΤΟΓΡΑΦΙΕΣ');
+      } catch (e: any) {
+        say(String(e?.message ?? 'ΔΕΝ ΑΠΟΘΗΚΕΥΤΗΚΕ'));
+      }
+      return;
+    }
     if (pl) {
       const az = ((Math.round(ui.heading + pl.turn) % 360) + 360) % 360;
       lines.push(`ΣΤΟΧΟΣ: ΑΖ ${pad(az, 3)}° · ΥΨ ${pl.tilt >= 0 ? '+' : '−'}${pad(Math.abs(pl.tilt))}°${pl.off < AHEAD ? ' · ΣΤΟ ΚΕΝΤΡΟ' : ''}`);
@@ -542,7 +630,7 @@ function Scope() {
   // ---------- derived ----------
   const { heard, fixed, ambiguous, off, turn, tilt } = ui;
   const spatial = !!info?.spatial;
-  const busy = learn > 0 || rec === 1 || !!probe;
+  const busy = learn > 0 || rec === 1 || !!probe || leak > 0;
   const old = spatial && !ui.spot && ui.age > 1.5;
   const high = spatial && (tone ? tone > RELIABLE_HZ : BANDS[band].lo >= RELIABLE_HZ);
   const maybe = spatial && (high || (ui.tonal && !ui.spot)) && off < AHEAD; // a steady tone can fool the ear, don't promise
@@ -641,6 +729,22 @@ function Scope() {
         <View style={[s.dot, { backgroundColor: ahead ? RED : HUD }]} />
       </View>
 
+      {/* leak mode: where the hiss was how strong */}
+      {leak === 2 &&
+        ui.heat.map((d) => (
+          <View
+            key={d.id}
+            pointerEvents="none"
+            style={[
+              s.abs,
+              {
+                left: d.x - d.r, top: d.y - d.r, width: 2 * d.r, height: 2 * d.r, borderRadius: d.r,
+                backgroundColor: d.heat === 2 ? 'rgba(255,61,46,0.75)' : d.heat === 1 ? 'rgba(255,178,26,0.55)' : 'rgba(142,242,94,0.3)',
+              },
+            ]}
+          />
+        ))}
+
       {/* weaker sources */}
       {!busy &&
         ui.others.map((o) => (
@@ -707,6 +811,48 @@ function Scope() {
         </View>
       )}
 
+      {/* leak mode */}
+      {leak === 1 && (
+        <View style={[s.abs, s.card, { left: 14, right: 14, top: frameTop - 6 }]}>
+          <Text style={s.cardHead}>ΔΙΑΡΡΟΗ · 1. ΜΗΔΕΝΙΣΜΟΣ</Text>
+          <Text style={s.cardText}>
+            Στάσου ένα μέτρο μακριά από τις σωλήνες, με ό,τι δουλεύει γύρω να συνεχίσει να δουλεύει. Πάτα ΜΗΔΕΝΙΣΜΟΣ και
+            κράτα το κινητό ακίνητο {ZERO_S} δευτερόλεπτα.
+          </Text>
+          <Text style={s.cardText}>
+            Μετά πέρνα το αργά κατά μήκος της σωλήνας, 5 με 10 πόντους μακριά. Όσο δυναμώνει το σφύριγμα, τόσο πιο γρήγορα δονείται.
+          </Text>
+          <View style={s.cardRow}>
+            <Pressable onPress={zeroNow} style={({ pressed }) => [s.cardBtn, s.cardMain, pressed && { opacity: 0.7 }]}>
+              <Text style={[s.cardBtnText, { color: BG }]}>ΜΗΔΕΝΙΣΜΟΣ</Text>
+            </Pressable>
+            <Pressable onPress={endLeak} style={({ pressed }) => [s.cardBtn, pressed && { opacity: 0.7 }]}>
+              <Text style={s.cardBtnText}>ΑΚΥΡΟ</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+      {leak === 2 && !menu && rec !== 1 && !probe && (
+        <View style={[s.abs, s.card, { left: 14, right: 14, top: frameTop - 6, gap: 8, paddingVertical: 12 }]}>
+          {!ui.hiss || ui.hiss.zeroing > 0 ? (
+            <>
+              <Text style={s.cardHead}>ΜΗΔΕΝΙΖΩ · {Math.ceil(ui.hiss?.zeroing || ZERO_S)} s</Text>
+              <Text style={s.cardText}>Κράτα το ακίνητο, μακριά από τις σωλήνες.</Text>
+            </>
+          ) : (
+            <Hiss h={ui.hiss} width={W - 62} />
+          )}
+          <View style={s.cardRow}>
+            <Pressable onPress={zeroNow} style={({ pressed }) => [s.cardBtn, pressed && { opacity: 0.7 }]}>
+              <Text style={s.cardBtnText}>ΞΑΝΑ ΜΗΔΕΝΙΣΜΟΣ</Text>
+            </Pressable>
+            <Pressable onPress={endLeak} style={({ pressed }) => [s.cardBtn, pressed && { opacity: 0.7 }]}>
+              <Text style={s.cardBtnText}>ΤΕΛΟΣ</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+
       {/* teaching the microphones */}
       {learn === 1 && (
         <View style={[s.abs, s.card, { left: 14, right: 14, top: frameTop - 6 }]}>
@@ -730,10 +876,8 @@ function Scope() {
           <Text style={s.cardHead}>
             {Math.round(ui.share * 100)}% · ΜΕΝΟΥΝ {ui.left} s
           </Text>
-          <Text style={s.cardText}>
-            Μείνε στη θέση σου και γύρνα αργά το ΚΙΝΗΤΟ προς κάθε κατεύθυνση: πλάι, ανάποδα, πλάτη στο ηχείο. Κάθε τελεία
-            πρέπει να ανάψει.
-          </Text>
+          <Text style={[s.cardText, { fontWeight: '800' }]}>{ui.turnTo ?? 'ΓΕΜΙΣΑΝ ΟΛΕΣ · ΣΥΝΕΧΙΣΕ ΝΑ ΤΟ ΓΥΡΝΑΣ'}</Text>
+          <Text style={s.cardText}>Γύρνα το αργά γύρω από αυτή τη θέση. Κάθε τελεία πρέπει να ανάψει.</Text>
           <View style={{ height: 130 }}>
             {ui.dots.map((d, k) => (
               <View
@@ -790,7 +934,7 @@ function Scope() {
             <Text style={s.cardHead}>ΡΥΘΜΙΣΕΙΣ</Text>
             {spatial && (
               <>
-                <MenuItem label="ΕΚΜΑΘΗΣΗ ΜΙΚΡΟΦΩΝΩΝ (60 s)" onPress={() => { setMenu(false); setTone(null); setBand(0); setLearn(1); }} />
+                <MenuItem label="ΕΚΜΑΘΗΣΗ ΜΙΚΡΟΦΩΝΩΝ (75 s)" onPress={() => { setMenu(false); endLeak(); setTone(null); setBand(0); setLearn(1); }} />
                 <MenuItem label="ΕΓΓΡΑΦΗ ΔΟΚΙΜΗΣ (10 s)" onPress={() => { setMenu(false); setRec(1); }} />
                 <MenuItem label={info?.ar ? 'ΘΕΣΗ ΣΤΟ ΔΩΜΑΤΙΟ (3D): ΑΝΟΙΧΤΗ' : 'ΘΕΣΗ ΣΤΟ ΔΩΜΑΤΙΟ (3D): ΚΛΕΙΣΤΗ'} onPress={switchAR} />
                 {!info?.ar && <MenuItem label={info?.lidar ? 'LiDAR: ΑΝΟΙΧΤΟ' : 'LiDAR: ΚΛΕΙΣΤΟ'} onPress={switchLidar} />}
@@ -815,7 +959,7 @@ function Scope() {
         <View style={{ width: W, height: 46, overflow: 'hidden' }}>
           <Animated.View style={[s.tape, { left: cx, width: 720 * PPD }, { transform: [{ translateX: tapeX }] }]}>{ticks}</Animated.View>
           <View style={[s.pointer, { left: cx - 7 }]} />
-          {heard && (
+          {heard && !leak && (
             <Animated.View style={[s.marker, { left: cx - 8, borderTopColor: fixed && !ambiguous ? RED : AMB }, { transform: [{ translateX: markX }] }]} />
           )}
           <Text style={[s.az, { left: 12 }]}>ΑΖ {pad(((ui.heading % 360) + 360) % 360, 3)}°</Text>
@@ -833,13 +977,13 @@ function Scope() {
               const t = Math.max(0, Math.min(1, (b + 100) / 75));
               const lo = spMin * Math.pow(spMax / spMin, i / ui.bands.length);
               const hi = spMin * Math.pow(spMax / spMin, (i + 1) / ui.bands.length);
-              const inBand = tone ? tone >= lo && tone < hi : hi > BANDS[band].lo && lo < BANDS[band].hi;
+              const inBand = leak ? hi > 7000 : tone ? tone >= lo && tone < hi : hi > BANDS[band].lo && lo < BANDS[band].hi;
               return <View key={i} style={[s.specBar, { height: Math.max(2, t * 44), opacity: inBand ? 0.55 + 0.45 * t : 0.22 }]} />;
             })}
             {toneX !== null && <View style={[s.toneLine, { left: toneX }]} />}
           </View>
           {!ui.bands.length && <Text style={s.specHint}>ΦΑΣΜΑ</Text>}
-          {!!ui.bands.length && !tone && <Text style={s.specHint}>ΠΑΤΑ ΣΕ ΕΝΑΝ ΤΟΝΟ ΓΙΑ ΚΛΕΙΔΩΜΑ</Text>}
+          {!!ui.bands.length && !tone && <Text style={s.specHint}>{leak ? 'ΑΚΟΥΕΙ ΜΟΝΟ ΤΑ ΨΗΛΑ: 7-17 kHz' : 'ΠΑΤΑ ΣΕ ΕΝΑΝ ΤΟΝΟ ΓΙΑ ΚΛΕΙΔΩΜΑ'}</Text>}
         </Pressable>
 
         <View style={s.levelRow}>
@@ -849,6 +993,15 @@ function Scope() {
           <Pressable onPress={onBandButton} style={({ pressed }) => [s.bandBtn, tone ? { borderColor: RED } : null, pressed && { opacity: 0.7 }]}>
             <Text style={[s.bandText, tone ? { color: RED } : null]}>{tone ? `ΤΟΝΟΣ ${fmtHz(tone)} ✕` : `ΖΩΝΗ: ${BANDS[band].label}`}</Text>
           </Pressable>
+          {spatial && (
+            <Pressable
+              onPress={() => (leak ? endLeak() : setLeak(1))}
+              disabled={learn > 0 || rec > 0}
+              style={({ pressed }) => [s.bandBtn, leak ? { borderColor: RED } : null, pressed && { opacity: 0.7 }]}
+            >
+              <Text style={[s.bandText, leak ? { color: RED } : null]}>{leak ? 'ΔΙΑΡΡΟΗ ✕' : 'ΔΙΑΡΡΟΗ'}</Text>
+            </Pressable>
+          )}
           <Pressable onPress={takePhoto} style={({ pressed }) => [s.bandBtn, pressed && { opacity: 0.7 }]}>
             <Text style={s.bandText}>ΦΩΤΟ</Text>
           </Pressable>
@@ -859,6 +1012,43 @@ function Scope() {
         )}
       </View>
     </View>
+  );
+}
+
+/** Leak mode: the reading. */
+function Hiss({ h, width }: { h: NonNullable<Ui['hiss']>; width: number }) {
+  const FULL = 45; // dB at the right end
+  const x = (db: number) => Math.max(0, Math.min(1, db / FULL)) * width;
+  const heard = h.over >= h.least;
+  const top = heard && h.best > h.least + 4 && h.over >= h.best - 2;
+  const color = !heard ? HUD : top ? RED : AMB;
+  const text = !heard
+    ? h.best > h.least
+      ? 'ΕΔΩ ΟΧΙ · ΓΥΡΝΑ ΣΤΙΣ ΚΟΚΚΙΝΕΣ ΚΟΥΚΙΔΕΣ'
+      : 'ΗΣΥΧΑ · ΠΕΡΝΑ ΑΡΓΑ ΠΑΝΩ ΑΠΟ ΤΗ ΣΩΛΗΝΑ'
+    : top
+      ? '● ΤΟ ΠΙΟ ΔΥΝΑΤΟ ΣΗΜΕΙΟ ΩΣ ΤΩΡΑ'
+      : h.trend > 0
+        ? '▲ ΔΥΝΑΜΩΝΕΙ'
+        : h.trend < 0
+          ? '▼ ΑΔΥΝΑΤΙΖΕΙ'
+          : 'ΑΚΟΥΓΕΤΑΙ ΣΦΥΡΙΓΜΑ';
+  return (
+    <>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
+        <Text style={[s.hissNum, { color }]}>+{Math.max(0, Math.round(h.over))} dB</Text>
+        <Text style={s.hissBest}>ΜΕΓΙΣΤΟ +{Math.max(0, Math.round(h.best))}</Text>
+      </View>
+      <View style={{ width, height: 14, backgroundColor: HUD3 }}>
+        <View style={{ width: x(h.over), height: 14, backgroundColor: color }} />
+        <View style={[s.abs, { left: x(h.least), top: -3, width: 2, height: 20, backgroundColor: HUD }]} />
+        {h.best > h.least && <View style={[s.abs, { left: x(h.best) - 2, top: -3, width: 3, height: 20, backgroundColor: RED }]} />}
+      </View>
+      <Text style={[s.hissText, { color }]} numberOfLines={1} adjustsFontSizeToFit>
+        {text}
+      </Text>
+      {top && <Text style={s.hissNote}>Επιβεβαίωσε με σαπουνάδα ή ανιχνευτή.</Text>}
+    </>
   );
 }
 
@@ -938,6 +1128,10 @@ const s = StyleSheet.create({
   toast: { color: '#071005', backgroundColor: AMB, fontFamily: MONO, fontSize: 13, fontWeight: '800', letterSpacing: 1, paddingHorizontal: 12, paddingVertical: 6, overflow: 'hidden' },
   cue: { fontFamily: MONO, fontSize: 21, fontWeight: '800', letterSpacing: 1, paddingHorizontal: 14, paddingVertical: 8, borderWidth: 1, backgroundColor: 'rgba(5,8,4,0.82)', overflow: 'hidden' },
   subCue: { fontFamily: MONO, fontSize: 11, fontWeight: '700', letterSpacing: 1.5, backgroundColor: 'rgba(5,8,4,0.7)', paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
+  hissNum: { fontFamily: MONO, fontSize: 40, fontWeight: '800' },
+  hissBest: { color: HUD, fontFamily: MONO, fontSize: 14, fontWeight: '700', letterSpacing: 1 },
+  hissText: { fontFamily: MONO, fontSize: 16, fontWeight: '800', letterSpacing: 1 },
+  hissNote: { color: '#e8eee2', fontSize: 14 },
   card: { backgroundColor: 'rgba(6,9,5,0.95)', borderWidth: 1, borderColor: HUD2, padding: 16, gap: 12 },
   cardHead: { color: AMB, fontFamily: MONO, fontSize: 12, fontWeight: '800', letterSpacing: 2 },
   cardText: { color: '#e8eee2', fontSize: 16, lineHeight: 22 },

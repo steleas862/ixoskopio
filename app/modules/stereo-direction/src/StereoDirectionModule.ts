@@ -14,6 +14,8 @@ declare class StereoDirectionModule extends NativeModule<StereoDirectionModuleEv
   look(x: number, y: number, viewWidth: number, viewHeight: number): Promise<{ id: string; confidence: number }[]>;
   /** Frequency band (Hz) to listen to, e.g. 2500–14000 for hiss. */
   setBand(low: number, high: number): void;
+  /** Leak mode: zero the hiss meter for this many seconds and start "onHiss"; 0 turns it off. */
+  hiss(zeroSeconds: number): void;
   /** Small settings kept on the phone. */
   getSetting(key: string): string | null;
   setSetting(key: string, value: string | null): void;

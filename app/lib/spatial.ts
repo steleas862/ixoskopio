@@ -118,6 +118,15 @@ export type Spot = { x: number; y: number; z: number; along: number; side: numbe
 export const spotIsGood = (s: Spot | null | undefined): s is Spot =>
   !!s && s.places >= 3 && s.base >= 0.5 && s.side < 0.4 * Math.max(0.5, s.distance);
 
+/** Sides of the phone: front = back camera, back = screen. */
+export type Side = 'front' | 'back' | 'top' | 'bottom' | 'left' | 'right';
+const sideOf = (p: Vec): Side => {
+  const a = p.map(Math.abs);
+  if (a[2] >= a[0] && a[2] >= a[1]) return p[2] < 0 ? 'front' : 'back';
+  if (a[1] >= a[0]) return p[1] > 0 ? 'top' : 'bottom';
+  return p[0] > 0 ? 'right' : 'left';
+};
+
 /** Which directions (seen from the phone) a source has been heard from, for teaching the app its microphones. */
 export class Coverage {
   readonly points: Vec[] = Array.from({ length: 60 }, (_, i) => {
@@ -141,6 +150,21 @@ export class Coverage {
 
   get share() {
     return this.heard.size / this.points.length;
+  }
+
+  private asked: Side | null = null;
+
+  /** The side of the phone to turn towards the loudspeaker next: where most directions are missing. */
+  next(): Side | null {
+    const missing: Record<Side, number> = { front: 0, back: 0, top: 0, bottom: 0, left: 0, right: 0 };
+    this.points.forEach((p, i) => {
+      if (!this.heard.has(i)) missing[sideOf(p)]++;
+    });
+    // finish the side it asked for before moving to another one
+    if (this.asked && missing[this.asked] > 1) return this.asked;
+    const best = (Object.keys(missing) as Side[]).reduce((a, b) => (missing[b] > missing[a] ? b : a));
+    this.asked = missing[best] > 0 ? best : null;
+    return this.asked;
   }
 
   /** Flat map of a point for drawing: x −1 (left) … 1 (right) around the phone, 0 = in front of the camera; y −1 (below) … 1 (above). */

@@ -84,6 +84,19 @@ export type SpectrumEvent = {
   maxHz: number;
 };
 
+/** Leak mode: steady high-frequency noise (7–17 kHz) compared with the zero (about 12 per second). */
+export type HissEvent = Pose & {
+  /** Seconds of zeroing left, 0 when zeroed. */
+  zeroing: number;
+  /** dB above zero, and the smallest value that means something here. */
+  over: number;
+  least: number;
+  /** dB above zero at 7–9, 9–11, 11–13, 13–15 and 15–17 kHz. */
+  zones: number[];
+  /** Metres to the surface under the crosshair (LiDAR), when known. */
+  ahead?: number;
+};
+
 export type StartResult = {
   /** True when all microphones are used (4-channel spatial audio). */
   spatial: boolean;
@@ -107,6 +120,7 @@ export type StereoDirectionModuleEvents = {
   onMotion: (event: Pose) => void;
   onSound: (event: SoundEvent) => void;
   onSpectrum: (event: SpectrumEvent) => void;
+  onHiss: (event: HissEvent) => void;
 };
 
 export type ScopePreviewProps = {
