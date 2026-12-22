@@ -225,7 +225,8 @@ ${RING}
       plume += pow(noise(float2(ja * (9.0 + 8.0 * fi) + fi * 7.0 + sign(d.x) * 3.0, jr * (7.0 + 5.0 * fi) - uT * (5.0 + 3.0 * fi))), 2.2) / (1.0 + 0.5 * fi);
     }
     float cone = exp(-sq(ja / (0.20 + 0.10 * noise(float2(uT * 1.3, 2.0))))) * smoothstep(0.085, 0.13, jr) * exp(-max(jr - 0.10, 0.0) * 9.0);
-    col += float3(0.62, 0.86, 1.0) * plume * cone * uJet * 1.5 * (1.0 - 0.7 * alpha);
+    // always behind the metal: it comes out all round the joint, and the front is hidden by the nut's own shine
+    col += float3(0.62, 0.86, 1.0) * plume * cone * uJet * 1.5 * sq(1.0 - alpha);
   }
 
   col = col * (1.0 - alpha * 0.88) + obj;

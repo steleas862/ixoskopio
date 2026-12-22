@@ -14,7 +14,8 @@ const effect = Skia.RuntimeEffect.Make(INSTRUMENT)!;
 const sampling = { filter: FilterMode.Linear, mipmap: MipmapMode.None };
 
 const LOOK = {
-  leak: { shape: leakShape, coil: [0.5, 0.487], obj: 0.94, flow: [0.42, 0.8, 1], lines: 0, tall: 1 },
+  leak: { shape: leakShape, coil: [0.5, 0.534], // the gap under the nut
+    obj: 0.94, flow: [0.42, 0.8, 1], lines: 0, tall: 1 },
   valve: { shape: valveShape, coil: [0.5, 0.565], obj: 0.9, flow: [0.42, 0.8, 1], lines: 1, tall: 0 },
   relay: { shape: relayShape, coil: [0.5, 0.6], obj: 0.9, flow: [1, 0.55, 0.2], lines: 1, tall: 0 },
 } as const;
