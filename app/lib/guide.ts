@@ -24,7 +24,7 @@ const TO = 0.5;
 /** Where the arrow sends you to check a side. */
 const LOOK = 0.2;
 /** The hiss must stand this far above the smallest meaningful value, dB. */
-const SURE = 2;
+const SURE = 1;
 
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

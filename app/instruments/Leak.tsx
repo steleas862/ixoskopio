@@ -13,16 +13,17 @@ const effect = Skia.RuntimeEffect.Make(LENS)!;
 const FULL = 45;
 
 /** go: which way to turn, on the screen; far: degrees still to go; cm: along the surface. */
-export type Turn = { kind: 'none' | 'go' | 'here'; why?: 'back' | 'look'; x: number; y: number; far: number; cm: number };
+export type Turn = { kind: 'none' | 'scan' | 'go' | 'here'; why?: 'back' | 'look'; x: number; y: number; far: number; cm: number };
 export type HissView = { zeroing: number; over: number; least: number; best: number; trend: number; turn: Turn };
 /** Where the arrows point; written with every movement of the phone, without drawing the screen again. */
 export function makePointer() {
-  return { x: makeMutable(1), y: makeMutable(0), go: makeMutable(0), far: makeMutable(0), lock: makeMutable(0) };
+  return { x: makeMutable(1), y: makeMutable(0), go: makeMutable(0), scan: makeMutable(0), far: makeMutable(0), lock: makeMutable(0) };
 }
 export type Pointer = ReturnType<typeof makePointer>;
 const swing = { damping: 20, stiffness: 190, mass: 0.7 };
 export function pointTo(p: Pointer, t: Turn | null) {
   glide(p.go, t?.kind === 'go' ? 1 : 0, { duration: 240 });
+  glide(p.scan, t?.kind === 'scan' ? 1 : 0, { duration: 320 });
   if (t?.kind === 'go') {
     p.x.value = withSpring(t.x, swing);
     p.y.value = withSpring(t.y, swing);
@@ -104,6 +105,12 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
     }
     found.current = here;
   }, [here, click]);
+  // how long nothing has been heard, seconds
+  const quietSince = useRef(0);
+  if (!measuring || zeroing || heard || (hiss && hiss.best > hiss.least)) quietSince.current = 0;
+  else if (!quietSince.current) quietSince.current = Date.now();
+  const quietFor = quietSince.current ? (Date.now() - quietSince.current) / 1000 : 0;
+
   // a new direction: one small knock
   const word = turn?.kind === 'go' ? wordOf(turn) : null;
   const said = useRef<string | null>(null);
@@ -113,11 +120,11 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
   }, [word, recording]);
 
   const still = useMemo(() => ({ uSize: [W, H], uUnit: unit, uPx: PX, uCy: cy, uAC: 1, uDC: 0, uWarn: 0 }), [W, H, unit, cy]);
-  const t = useDerivedValue(() => (level.value > 0.01 || pointer.go.value > 0.01 || pointer.lock.value > 0.01 ? (clock.value / 1000) % 600 : 0));
+  const t = useDerivedValue(() => (level.value > 0.01 || pointer.go.value > 0.01 || pointer.scan.value > 0.01 || pointer.lock.value > 0.01 ? (clock.value / 1000) % 600 : 0));
   const uniforms = useDerivedValue(
     () => ({
       ...still, uT: t.value, uLevel: level.value, uZero: zero.value, uWake: wake.value, uPeak: peak.value, uClick: click.value,
-      uDir: [pointer.x.value, pointer.y.value], uGo: pointer.go.value, uFar: pointer.far.value, uLock: pointer.lock.value,
+      uDir: [pointer.x.value, pointer.y.value], uGo: pointer.go.value, uScan: pointer.scan.value, uFar: pointer.far.value, uLock: pointer.lock.value,
       uTilt: [tilt.x.value, tilt.y.value],
     }),
     [still],
@@ -150,7 +157,9 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
                 : [`Δες και ${word}`, 'Μήπως εκεί είναι πιο δυνατό.']
             : heard
               ? ['Ακούγεται σφύριγμα', 'Πέρνα αργά γύρω από εδώ.']
-              : ['Ησυχία', 'Πέρνα αργά πάνω από τη σωλήνα, 5 με 10 πόντους μακριά.'];
+              : quietFor > 12
+                ? ['Δεν ακούω σφύριγμα', 'Μήπως έπαιζε ήδη στον μηδενισμό; Ξανακάν\' τον.']
+                : ['Ψάξε αργά', 'Πάνω από τη σωλήνα, 5-10 cm μακριά.'];
   const color = here ? ALARM : heard ? AMBER : FAINT;
   const words = cy + unit * 0.5 + 8;
   const small = H < 760;

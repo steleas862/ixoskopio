@@ -39,6 +39,8 @@ const ASPECT = 16 / 9;
 const AHEAD = 8;
 const D = Math.PI / 180;
 
+/** Shown at the start and in the menu, so it is clear which build is on the phone. */
+const VERSION = 'MK-10';
 /** Leak mode: seconds of zeroing. */
 const ZERO_S = 4;
 /** Teaching the microphones: seconds. */
@@ -110,7 +112,7 @@ function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
           <View style={{ flex: 1, minHeight: 12 }} />
           <Key label="ΕΝΑΡΞΗ" onPress={onStart} tilt={tilt} width={W - 52} height={62} look="copper" />
           {denied && <Text style={s.err}>Χρειάζεται άδεια για κάμερα και μικρόφωνο: Ρυθμίσεις → Εφαρμογές → Ηχοσκόπιο.</Text>}
-          <Text style={s.note}>MK-9 · Τίποτα δεν φεύγει από το κινητό. Ήχος αποθηκεύεται μόνο με το κουμπί εγγραφής.</Text>
+          <Text style={s.note}>{VERSION} · Τίποτα δεν φεύγει από το κινητό. Ήχος αποθηκεύεται μόνο με το κουμπί εγγραφής.</Text>
         </View>
       </ScrollView>
     </View>
@@ -208,6 +210,7 @@ function Scope() {
   const pointer = useRef(makePointer()).current;
   const trend = useRef({ calc: new Trend(), now: 0 }).current;
   const lastAhead = useRef({ d: 0.25, at: 0 });
+  const lastPlace = useRef({ x: 0, y: 0, z: 0, at: 0 });
   const lastTick = useRef(0);
   const startedAt = useRef(0);
   const placement = useRef<Placement | null>(null);
@@ -267,9 +270,14 @@ function Scope() {
   const turnAll = () => {
     const p = pose.current;
     const g = guide.current;
-    if (g.kind === 'none' || !p?.placed || recording.current) {
+    if (!p || recording.current || !hiss.current || hiss.current.zeroing > 0) {
       turnNow.current = NO_TURN;
       pointTo(pointer, null);
+      return;
+    }
+    if (g.kind === 'none') {
+      turnNow.current = { ...NO_TURN, kind: 'scan' };
+      pointTo(pointer, turnNow.current);
       return;
     }
     const v: Vec = [g.to[0] - p.px, g.to[1] - p.py, g.to[2] - p.pz];
@@ -401,7 +409,16 @@ function Scope() {
         if (e.ahead) lastAhead.current = { d: e.ahead, at: t };
         // closer than the LiDAR can measure: the surface is right in front
         const d = t - lastAhead.current.at < 400 ? lastAhead.current.d : 0.15;
-        if (e.placed && !hearsUs()) {
+        // Close to a pipe the camera sees too little and ARKit is not sure of the place; its last guess, and the direction
+        // from the gyroscope, are still good enough for an arrow. Only when it jumps is the map worth nothing.
+        const hop = Math.hypot(e.px - lastPlace.current.x, e.py - lastPlace.current.y, e.pz - lastPlace.current.z);
+        if (lastPlace.current.at && t - lastPlace.current.at < 400 && hop > 0.4) {
+          leakMap.clear();
+          pilot.reset();
+          guide.current = { kind: 'none' };
+        }
+        lastPlace.current = { x: e.px, y: e.py, z: e.pz, at: t };
+        if (!hearsUs()) {
           const at: Vec = [e.px + e.fx * d, e.py + e.fy * d, e.pz + e.fz * d];
           leakMap.add(at, e.over); // the quiet places count too: they tell which sides were checked
           guide.current = pilot.next(leakMap, at, [e.fx, e.fy, e.fz], e.least, t);
@@ -555,7 +572,7 @@ function Scope() {
         }
       const hs = hiss.current;
       const heat: Ui['heat'] = [];
-      if (hs && p?.placed && leakMap.best)
+      if (hs && p && leakMap.best)
         for (const d of leakMap.top(70)) {
           if (d.over < hs.least) break; // only looked at, nothing heard
           const v: Vec = [d.p[0] - p.px, d.p[1] - p.py, d.p[2] - p.pz];
@@ -954,7 +971,7 @@ function Scope() {
       {menu && (
         <Pressable style={[StyleSheet.absoluteFill, s.menuBack]} onPress={() => setMenu(false)}>
           <Card style={{ ...sheet, gap: 0 }}>
-            <CardTitle>Ρυθμίσεις</CardTitle>
+            <CardTitle>Ρυθμίσεις · {VERSION}</CardTitle>
             <View style={{ height: 8 }} />
             {spatial && (
               <>

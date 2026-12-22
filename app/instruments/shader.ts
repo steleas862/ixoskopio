@@ -205,6 +205,7 @@ uniform float uPeak;      // the strongest spot is right here
 uniform float uClick;
 uniform float2 uDir;      // which way to turn, on the screen (y down)
 uniform float uGo;        // the arrows are lit
+uniform float uScan;      // nothing heard yet: cool arrows both ways, "sweep"
 uniform float uFar;       // 0 almost there … 1 far
 uniform float uLock;      // found: the corners have closed
 const float SOAK = 0.36;   // the picture behind must stay readable
@@ -224,27 +225,29 @@ half4 main(float2 xy) {
 ${RING}
   float shade = 0.0;
   // ---- arrows: three chevrons of lit glass, the light runs through them towards where to turn
-  if (uGo > 0.004) {
-    float2 a = uDir / max(length(uDir), 1e-4), side2 = float2(-a.y, a.x);
+  float lit2 = max(uGo, uScan);
+  if (lit2 > 0.004) {
+    float sweep = step(uGo, uScan);
+    float2 a = mix(uDir / max(length(uDir), 1e-4), float2(q.x < 0.0 ? -1.0 : 1.0, 0.0), sweep), side2 = float2(-a.y, a.x);
     float u = dot(q, a), v = dot(q, side2);
-    float gap = mix(0.068, 0.082, uFar), base = mix(0.165, 0.182, uFar), beat = fract(uT * mix(0.85, 1.25, uFar));
+    float gap = mix(0.068, 0.082, uFar), base = mix(0.165, 0.182, uFar), beat = fract(uT * mix(mix(0.85, 1.25, uFar), 0.55, sweep));
     for (int i = 0; i < 3; i++) {
       float fi = float(i), size = 1.0 - 0.13 * (2.0 - fi);
       float2 p = float2(u - base - gap * fi, abs(v)) / size;
       float d = seg(p, float2(0.0, 0.0), float2(-0.044, 0.074)) * size, w = 0.0125 * size;
       // the pulse passes from the inner one to the outer one, then rests
-      float pass = beat * 1.75 - 0.22 - fi * 0.30, power = (0.16 + 1.0 * exp(-sq(pass / 0.20)) + 0.35 * exp(-max(pass, 0.0) / 0.22) * step(0.0, pass)) * uGo;
+      float pass = beat * 1.75 - 0.22 - fi * 0.30, power = (0.16 + 1.0 * exp(-sq(pass / 0.20)) + 0.35 * exp(-max(pass, 0.0) / 0.22) * step(0.0, pass)) * lit2;
       // which face looks up at the lamp
       float2 mid = float2(-0.044, 0.074) * clamp(dot(p, float2(-0.044, 0.074)) / 0.007412, 0.0, 1.0), off2 = p - mid; off2.y *= sign(v);
       float2 n2 = off2.x * a + off2.y * side2; float lift = clamp(-n2.y / max(length(n2), 1e-4), -0.2, 1.0);
-      float3 dye = mix(float3(1.0, 0.27, 0.045), float3(1.0, 0.46, 0.11), clamp(power, 0.0, 1.0));
-      col += bar(d, w, lift, dye, power, px) * uGo;
+      float3 dye = mix(mix(float3(1.0, 0.27, 0.045), float3(1.0, 0.46, 0.11), clamp(power, 0.0, 1.0)), float3(0.30, 0.58, 1.0), sweep);
+      col += bar(d, w, lift, dye, power * mix(1.0, 0.80, sweep), px) * lit2;
       float2 sh = q - float2(0.0, 0.010); float2 ps = float2(dot(sh, a) - base - gap * fi, abs(dot(sh, side2))) / size;
-      shade = max(shade, smoothstep(w + 0.016, w - 0.004, seg(ps, float2(0.0), float2(-0.044, 0.074)) * size) * 0.72 * uGo);
+      shade = max(shade, smoothstep(w + 0.016, w - 0.004, seg(ps, float2(0.0), float2(-0.044, 0.074)) * size) * 0.72 * lit2);
     }
     // the rim answers on that side
     float beacon = exp(-sq(acos(clamp(dot(q / max(r, 1e-4), a), -1.0, 1.0)) / 0.20));
-    col += float3(1.0, 0.44, 0.12) * beacon * (exp(-sq((r - RING) / 0.0036)) * 1.5 + exp(-abs(r - RING) / 0.020) * 0.42) * uGo * (0.65 + 0.35 * sin(uT * 6.0));
+    col += mix(float3(1.0, 0.44, 0.12), float3(0.32, 0.60, 1.0) * 0.7, sweep) * beacon * (exp(-sq((r - RING) / 0.0036)) * 1.5 + exp(-abs(r - RING) / 0.020) * 0.42) * lit2 * (0.65 + 0.35 * sin(uT * mix(6.0, 3.0, sweep)));
   }
   // ---- found: four corners close in on the spot
   if (uLock > 0.004) {
@@ -270,6 +273,6 @@ ${RING}
   col = clamp(col, 0.0, 1.0);
   float around = smoothstep(RING - px, RING + px, r) * mix(0.80, 1.0, smoothstep(0.47, 0.72, abs(q.y)));
   float sink = smoothstep(RING - 0.12, RING, r) * 0.45;
-  float cover = max(max(max(around, sink * step(r, RING)), max(shade, 0.20 * max(uGo, uLock))) * uWake, max(col.r, max(col.g, col.b)));
+  float cover = max(max(max(around, sink * step(r, RING)), max(shade, 0.20 * max(lit2, uLock))) * uWake, max(col.r, max(col.g, col.b)));
   return half4(half3(col), half(cover));
 }`;
