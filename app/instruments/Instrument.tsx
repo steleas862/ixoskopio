@@ -29,20 +29,20 @@ export function makeGauge() {
 }
 export type Gauge = ReturnType<typeof makeGauge>;
 
-/** The nine pictures of one object. Kept while the tools are open. */
+/** The ten pictures of one object: six lights, glow, mask, the moving part, depth. Kept while the tools are open. */
 function usePictures(kind: Kind) {
   const P = {
     leak: [
       require('../assets/leak/k0.jpg'), require('../assets/leak/k1.jpg'), require('../assets/leak/k2.jpg'), require('../assets/leak/k3.jpg'), require('../assets/leak/k4.jpg'),
-      require('../assets/leak/k5.jpg'), require('../assets/leak/glow.jpg'), require('../assets/leak/mask.jpg'), require('../assets/leak/moved.jpg'),
+      require('../assets/leak/k5.jpg'), require('../assets/leak/glow.jpg'), require('../assets/leak/mask.jpg'), require('../assets/leak/moved.jpg'), require('../assets/leak/depth.jpg'),
     ],
     valve: [
       require('../assets/valve/k0.jpg'), require('../assets/valve/k1.jpg'), require('../assets/valve/k2.jpg'), require('../assets/valve/k3.jpg'), require('../assets/valve/k4.jpg'),
-      require('../assets/valve/k5.jpg'), require('../assets/valve/glow.jpg'), require('../assets/valve/mask.jpg'), require('../assets/valve/moved.jpg'),
+      require('../assets/valve/k5.jpg'), require('../assets/valve/glow.jpg'), require('../assets/valve/mask.jpg'), require('../assets/valve/moved.jpg'), require('../assets/valve/depth.jpg'),
     ],
     relay: [
       require('../assets/relay/k0.jpg'), require('../assets/relay/k1.jpg'), require('../assets/relay/k2.jpg'), require('../assets/relay/k3.jpg'), require('../assets/relay/k4.jpg'),
-      require('../assets/relay/k5.jpg'), require('../assets/relay/glow.jpg'), require('../assets/relay/mask.jpg'), require('../assets/relay/moved.jpg'),
+      require('../assets/relay/k5.jpg'), require('../assets/relay/glow.jpg'), require('../assets/relay/mask.jpg'), require('../assets/relay/moved.jpg'), require('../assets/relay/depth.jpg'),
     ],
   }[kind];
   // the number of pictures never changes, so these hooks always run in the same order

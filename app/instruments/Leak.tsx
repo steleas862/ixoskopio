@@ -1,27 +1,46 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Canvas, Fill, Shader, Skia, useClock } from '@shopify/react-native-skia';
-import Animated, { Easing, useAnimatedStyle, useDerivedValue, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, makeMutable, useAnimatedStyle, useDerivedValue, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 
-import { feel, hush } from '../lib/feel';
+import { feel, hush, touch } from '../lib/feel';
 import { Aperture, Back, Dot, Key } from './Key';
-import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, PX, useTilt } from './room';
+import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, PX, glide, useTilt } from './room';
 import { LENS } from './shader';
 
 const effect = Skia.RuntimeEffect.Make(LENS)!;
 /** dB above zero with the ring full. */
 const FULL = 45;
 
-export type HissView = { zeroing: number; over: number; least: number; best: number; trend: number };
+/** go: which way to turn, on the screen; far: degrees still to go; cm: along the surface. */
+export type Turn = { kind: 'none' | 'go' | 'here'; why?: 'back' | 'look'; x: number; y: number; far: number; cm: number };
+export type HissView = { zeroing: number; over: number; least: number; best: number; trend: number; turn: Turn };
+/** Where the arrows point; written with every movement of the phone, without drawing the screen again. */
+export function makePointer() {
+  return { x: makeMutable(1), y: makeMutable(0), go: makeMutable(0), far: makeMutable(0), lock: makeMutable(0) };
+}
+export type Pointer = ReturnType<typeof makePointer>;
+const swing = { damping: 20, stiffness: 190, mass: 0.7 };
+export function pointTo(p: Pointer, t: Turn | null) {
+  glide(p.go, t?.kind === 'go' ? 1 : 0, { duration: 240 });
+  if (t?.kind === 'go') {
+    p.x.value = withSpring(t.x, swing);
+    p.y.value = withSpring(t.y, swing);
+    p.far.value = withSpring(Math.min(1, t.far / 40), swing);
+  }
+  if (t?.kind !== 'here') glide(p.lock, 0, { duration: 260 });
+  else glide(p.lock, 1, { duration: 520, easing: Easing.out(Easing.back(1.4)) });
+}
 
 /** Leak mode: the instrument's ring as a lens over the camera. The coloured dots on the picture are drawn below it. */
-export function Leak({ width: W, height: H, cy, zeroS, hiss, measuring, recording, left, onZero, onPhoto, onRecord, onEnd }: {
+export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring, recording, left, onZero, onPhoto, onRecord, onEnd }: {
   width: number;
   height: number;
   /** Height of the crosshair on the screen. */
   cy: number;
   zeroS: number;
   hiss: HissView | null;
+  pointer: Pointer;
   /** False until the first zero. */
   measuring: boolean;
   recording: boolean;
@@ -44,7 +63,8 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, measuring, recordin
 
   const zeroing = measuring && (!hiss || hiss.zeroing > 0);
   const heard = !!hiss && !zeroing && hiss.over >= hiss.least;
-  const top = heard && hiss!.best > hiss!.least + 4 && hiss!.over >= hiss!.best - 2;
+  const turn = hiss && !zeroing ? hiss.turn : null;
+  const here = turn?.kind === 'here';
 
   useEffect(() => {
     wake.value = withTiming(1, { duration: 700, easing: Easing.out(Easing.cubic) });
@@ -72,14 +92,32 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, measuring, recordin
     if (!hiss || zeroing) return;
     const v = heard ? 0.14 + 0.86 * Math.min(1, hiss.over / FULL) : 0.09 * Math.max(0, hiss.over / Math.max(1, hiss.least)) ** 2;
     level.value = withSpring(v, { damping: 20, stiffness: 170 });
-    peak.value = withTiming(top ? 1 : 0, { duration: 160 });
-  }, [hiss, heard, top, zeroing, level, peak]);
+    glide(peak, here ? 1 : 0, { duration: 160 });
+  }, [hiss, heard, here, zeroing, level, peak]);
+
+  // found: a flash, and a touch that cannot be missed
+  const found = useRef(false);
+  useEffect(() => {
+    if (here && !found.current) {
+      click.value = withSequence(withTiming(1, { duration: 1 }), withTiming(0, { duration: 760, easing: Easing.out(Easing.quad) }));
+      feel('lock');
+    }
+    found.current = here;
+  }, [here, click]);
+  // a new direction: one small knock
+  const word = turn?.kind === 'go' ? wordOf(turn) : null;
+  const said = useRef<string | null>(null);
+  useEffect(() => {
+    if (word && word !== said.current && !recording) touch('tick');
+    said.current = word;
+  }, [word, recording]);
 
   const still = useMemo(() => ({ uSize: [W, H], uUnit: unit, uPx: PX, uCy: cy, uAC: 1, uDC: 0, uWarn: 0 }), [W, H, unit, cy]);
-  const t = useDerivedValue(() => (level.value > 0.01 ? (clock.value / 1000) % 600 : 0));
+  const t = useDerivedValue(() => (level.value > 0.01 || pointer.go.value > 0.01 || pointer.lock.value > 0.01 ? (clock.value / 1000) % 600 : 0));
   const uniforms = useDerivedValue(
     () => ({
       ...still, uT: t.value, uLevel: level.value, uZero: zero.value, uWake: wake.value, uPeak: peak.value, uClick: click.value,
+      uDir: [pointer.x.value, pointer.y.value], uGo: pointer.go.value, uFar: pointer.far.value, uLock: pointer.lock.value,
       uTilt: [tilt.x.value, tilt.y.value],
     }),
     [still],
@@ -102,18 +140,18 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, measuring, recordin
       ? ['Ένα μέτρο μακριά', 'Μακριά από τις σωλήνες, με ό,τι δουλεύει γύρω να συνεχίσει. Πάτα Μηδενισμός και κράτα το ακίνητο.']
       : zeroing
         ? ['Κράτα το ακίνητο', 'Ακούω τον θόρυβο του χώρου.']
-        : !heard
-          ? hiss!.best > hiss!.least
-            ? ['Εδώ όχι', 'Γύρνα εκεί που βάφτηκε κόκκινο.']
-            : ['Ησυχία', 'Πέρνα αργά πάνω από τη σωλήνα, 5 με 10 πόντους μακριά.']
-          : top
-            ? ['Το πιο δυνατό σημείο', 'Βάλε σαπουνάδα εδώ για να σιγουρευτείς.']
-            : hiss!.trend > 0
-              ? ['Δυναμώνει', 'Συνέχισε προς τα εκεί.']
-              : hiss!.trend < 0
-                ? ['Αδυνατίζει', 'Γύρνα λίγο πίσω.']
-                : ['Ακούγεται σφύριγμα', 'Πέρνα αργά γύρω από εδώ.'];
-  const color = top ? ALARM : heard ? AMBER : FAINT;
+        : here
+          ? ['Εδώ είναι', 'Βάλε σαπουνάδα εδώ για να σιγουρευτείς.']
+          : word
+            ? turn!.why === 'back'
+              ? [`Γύρνα ${word}`, turn!.cm >= 3 ? `Το δυνατό σημείο είναι ${Math.round(turn!.cm)} cm ${word}.` : 'Σχεδόν εκεί.']
+              : hiss!.trend > 0
+                ? [`Συνέχισε ${word}`, 'Δυναμώνει.']
+                : [`Δες και ${word}`, 'Μήπως εκεί είναι πιο δυνατό.']
+            : heard
+              ? ['Ακούγεται σφύριγμα', 'Πέρνα αργά γύρω από εδώ.']
+              : ['Ησυχία', 'Πέρνα αργά πάνω από τη σωλήνα, 5 με 10 πόντους μακριά.'];
+  const color = here ? ALARM : heard ? AMBER : FAINT;
   const words = cy + unit * 0.5 + 8;
   const small = H < 760;
   const side = small ? 48 : 60;
@@ -143,7 +181,7 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, measuring, recordin
               {!zeroing && hiss!.best > hiss!.least && <Text style={s.best}>μέγιστο +{Math.round(hiss!.best)}</Text>}
             </View>
           )}
-          <Text style={[s.title, { color: top ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{title}</Text>
+          <Text style={[s.title, { color: here ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{title}</Text>
           <Text style={s.text} numberOfLines={3}>{text}</Text>
         </View>
         <View style={{ flexDirection: 'row', gap: 12, justifyContent: 'center' }}>
@@ -161,6 +199,10 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, measuring, recordin
       </Animated.View>
     </View>
   );
+}
+
+function wordOf(t: Turn) {
+  return Math.abs(t.x) >= Math.abs(t.y) ? (t.x > 0 ? 'δεξιά' : 'αριστερά') : t.y > 0 ? 'κάτω' : 'πάνω';
 }
 
 const s = StyleSheet.create({

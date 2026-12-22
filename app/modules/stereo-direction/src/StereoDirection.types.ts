@@ -124,6 +124,21 @@ export type MagnetEvent = {
   zeroing: number;
 };
 
+export type FeelTest = {
+  /** This phone has a haptic engine, it runs, and iOS lets it play while recording. */
+  able: boolean;
+  running: boolean;
+  allowed: boolean;
+  /** Sounds loaded. */
+  sounds: number;
+  /** Seconds the sound took: next to nothing = the phone is on silent, −1 = no answer. */
+  lasted: number;
+  category: string;
+  mode: string;
+  output: string;
+  volume: number;
+};
+
 export type StartResult = {
   /** True when all microphones are used (4-channel spatial audio). */
   spatial: boolean;

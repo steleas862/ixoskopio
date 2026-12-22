@@ -43,6 +43,10 @@ export class LeakMap {
     }
   }
 
+  all(): IterableIterator<HeatDot> {
+    return this.cells.values();
+  }
+
   /** Strongest first. */
   top(n: number): HeatDot[] {
     return [...this.cells.values()].sort((a, b) => b.over - a.over).slice(0, n);

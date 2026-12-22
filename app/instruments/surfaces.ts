@@ -3,6 +3,10 @@ const STUDIO = `
 uniform float uPx; uniform float2 uTilt;
 float sq(float x) { return x * x; }
 float hash(float2 p) { p = fract(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(float2 p) {
+  float2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + float2(1, 0)), f.x), mix(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
+}
 float3 aces(float3 x) { return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 float3 finish(float3 c, float2 xy) { return pow(aces(c), float3(1.0 / 2.2)) + (hash(xy) - 0.5) / 200.0; }
 /** What a polished surface with this normal reflects (y up): a wide lamp overhead, two strips at the sides. */
@@ -57,6 +61,11 @@ half4 main(float2 xy) {
     float fres = 0.05 + 0.95 * pow(1.0 - clamp(n.z, 0.0, 1.0), 4.0);
     float3 spec = mix(float3(0.055 + 0.5 * fres), uBody * 1.15, uMetal) * s;
     float3 diff = uBody * (1.0 - uMetal) * (0.24 + 0.60 * max(dot(n, normalize(float3(0.1 + uTilt.x * 0.4, 0.75, 0.75))), 0.0));
+    // it has been used: fingers leave it a little duller here and there, the edge has rubbed bright
+    float2 at = xy + uSize.x * 7.3;
+    spec *= 0.90 + 0.20 * (noise(at / 21.0) * 0.6 + noise(at / 8.0) * 0.4);
+    float rub = smoothstep(0.34, 0.10, t) * smoothstep(0.40, 0.90, noise(at / 6.0) * 0.45 + noise(at / 19.0) * 0.55);
+    spec += mix(float3(0.42, 0.43, 0.45), uBody * 0.5, uMetal) * rub * 0.40 * s;
     float3 kc = diff + spec + uBody * uMetal * (0.20 + 0.05 * brushed);
     kc *= mix(1.0, 0.66, uPress);
     kc *= 0.86 + 0.14 * smoothstep(0.0, 0.25, t);

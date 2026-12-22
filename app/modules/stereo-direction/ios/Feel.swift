@@ -1,3 +1,4 @@
+import AVFoundation
 import AudioToolbox
 import CoreHaptics
 import Foundation
@@ -13,6 +14,31 @@ final class Feel {
   private var wanted = false
   private var sounds: [String: SystemSoundID] = [:]
   private let able = CHHapticEngine.capabilitiesForHardware().supportsHaptics
+
+  /// While the microphones record, iOS silences taps and system sounds unless it is asked not to. And it forgets that it
+  /// was asked every time a microphone is added to a capture session (that is why MK-8 was mute), so: ask again after
+  /// every start, and look before every play.
+  private func allow(force: Bool) {
+    let session = AVAudioSession.sharedInstance()
+    if force || !session.allowHapticsAndSystemSoundsDuringRecording {
+      try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+    }
+  }
+
+  /// The capture session is up.
+  func recordingStarted() {
+    for wait in [0.0, 0.5, 2.0] {
+      queue.asyncAfter(deadline: .now() + wait) {
+        self.allow(force: true)
+        // an engine that was running before the microphones came on may stay silenced
+        if wait == 0.5, self.wanted {
+          self.engine?.stop(completionHandler: nil)
+          self.running = false
+          self.wake()
+        }
+      }
+    }
+  }
 
   func ready(_ on: Bool) {
     queue.async {
@@ -54,6 +80,7 @@ final class Feel {
   /// beats: when, strength, sharpness, length (0 = a tap), repeated. False when this phone has no haptic engine.
   func play(_ name: String, _ beats: [Double]) -> Bool {
     queue.async {
+      self.allow(force: false)
       if let id = self.sounds[name] { AudioServicesPlaySystemSound(id) }
       guard self.able else { return }
       if !self.running { self.wake() }
@@ -73,5 +100,36 @@ final class Feel {
       try? player.start(atTime: CHHapticTimeImmediate)
     }
     return able
+  }
+
+  /// Plays one shape and tells what happened. "lasted": seconds the sound took; next to nothing = the phone is on silent.
+  func test(_ name: String, _ beats: [Double], _ done: @escaping ([String: Any]) -> Void) {
+    queue.async {
+      self.allow(force: true)
+      if !self.running { self.wake() }
+      let session = AVAudioSession.sharedInstance()
+      var found: [String: Any] = [
+        "able": self.able, "running": self.running, "allowed": session.allowHapticsAndSystemSoundsDuringRecording,
+        "sounds": self.sounds.count, "category": session.category.rawValue, "mode": session.mode.rawValue,
+        "output": session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","),
+        "volume": Double(session.outputVolume), "lasted": -1.0,
+      ]
+      var answered = false
+      let answer = {
+        if answered { return }
+        answered = true
+        done(found)
+      }
+      guard let id = self.sounds[name] else { answer(); return }
+      let began = Date()
+      AudioServicesPlaySystemSoundWithCompletion(id) {
+        self.queue.async {
+          found["lasted"] = Date().timeIntervalSince(began)
+          answer()
+        }
+      }
+      _ = self.play("", beats)
+      self.queue.asyncAfter(deadline: .now() + 3) { answer() }
+    }
   }
 }

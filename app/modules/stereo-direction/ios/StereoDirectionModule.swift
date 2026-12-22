@@ -158,8 +158,6 @@ public class StereoDirectionModule: Module {
     // wantLidar: measure distance with the LiDAR scanner when there is one.
     // wantAR: run ARKit too, so the phone's position in the room is known.
     AsyncFunction("start") { (wantSpatial: Bool?, wantLidar: Bool?, wantAR: Bool?, promise: Promise) in
-      // vibrations are switched off by iOS while recording, unless asked for
-      try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
       let hub = CaptureHub.shared
       hub.onFOA = { [weak self] ch, n, sr, t in self?.processSpatial(ch, n, sr, t) }
       hub.onArPose = { [weak self] m, placed, t in self?.handleArPose(m, placed, t) }
@@ -191,6 +189,7 @@ public class StereoDirectionModule: Module {
           "fov": hub.longFov,
           "aspect": hub.aspect
         ]
+        Feel.shared.recordingStarted()
         promise.resolve(result)
       }
     }
@@ -268,6 +267,9 @@ public class StereoDirectionModule: Module {
     Function("feelReady") { (on: Bool) in Feel.shared.ready(on) }
     Function("feelSound") { (name: String, uri: String) in Feel.shared.load(name, uri) }
     Function("feel") { (name: String, beats: [Double]) -> Bool in Feel.shared.play(name, beats) }
+    AsyncFunction("feelTest") { (name: String, beats: [Double], promise: Promise) in
+      Feel.shared.test(name, beats) { promise.resolve($0) }
+    }
 
     Function("getSetting") { (key: String) -> String? in
       UserDefaults.standard.string(forKey: "ixoskopio." + key)

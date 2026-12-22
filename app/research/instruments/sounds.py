@@ -45,3 +45,6 @@ t=T(.30); ph=2*np.pi*np.cumsum(200*np.exp(-t/.16)+40)/FS; save('off',np.exp(-t/.
 # shutter of the finding photo, recording on/off
 save('shot',room(at(.16,[(0,tick(.004,700,7000)*.5+.0),(.006,hit(1.6,.1)*.6),(.062,tick(.003,900,8000)*.4),(.066,hit(1.9,.08)*.45)]),.10),-15)
 save('rec',room(at(.30,[(0,bell(880,.28))]),.15),-20,.03)
+# the leak spot is found: three closing ticks and a latch
+t3=lambda f: modes(T(.05),[(f,.006,1,0),(f*2.3,.003,.5,.3)])
+save('lock',room(at(.62,[(0,.35*t3(1500)),(.07,.45*t3(1700)),(.14,.55*t3(1950)),(.24,.9*hit(1.1,.12)),(.25,.5*bell(1046.5,.34))]),.18,.2),-13,.03)

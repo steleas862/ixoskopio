@@ -1,6 +1,6 @@
 import { registerWebModule, NativeModule } from 'expo';
 
-import { StereoDirectionModuleEvents } from './StereoDirection.types';
+import { FeelTest, StereoDirectionModuleEvents } from './StereoDirection.types';
 
 // The direction finder needs the iPhone's microphones and sensors; there is no web version.
 class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
@@ -26,6 +26,9 @@ class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
   feelSound(_name: string, _uri: string) {}
   feel(_name: string, _beats: number[]) {
     return false;
+  }
+  async feelTest(_name: string, _beats: number[]): Promise<FeelTest> {
+    return { able: false, running: false, allowed: false, sounds: 0, lasted: -1, category: '', mode: '', output: '', volume: 0 };
   }
   getSetting(_key: string): string | null {
     return null;

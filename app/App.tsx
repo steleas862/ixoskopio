@@ -3,12 +3,12 @@ import { AppState, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimen
 import { withTiming } from 'react-native-reanimated';
 import { StatusBar } from 'expo-status-bar';
 import { useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
-import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 
 import StereoDirection, { ScopePreview, type HissEvent, type Pose, type SpectrumEvent, type StartResult } from './modules/stereo-direction';
 import { BearingFusion, pickTarget, wrap180 } from './lib/fusion';
-import { feel, hush, prepareFeel } from './lib/feel';
+import { feel, hearsUs, hush, prepareFeel, touch, tryFeel } from './lib/feel';
+import { Pilot, type Guide } from './lib/guide';
 import { LeakMap, Trend, heatOf, tickEvery } from './lib/leak';
 import { soundName } from './lib/sounds';
 import {
@@ -18,7 +18,7 @@ import {
 import { thingName } from './lib/things';
 import { Card, CardText, CardTitle } from './instruments/Card';
 import { Aperture, Key, Lines } from './instruments/Key';
-import { Leak } from './instruments/Leak';
+import { Leak, makePointer, pointTo, type Turn } from './instruments/Leak';
 import { Orb, makeAim, pointAt } from './instruments/Orb';
 import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, ICE, useTilt } from './instruments/room';
 import { Tools } from './instruments/Tools';
@@ -110,7 +110,7 @@ function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
           <View style={{ flex: 1, minHeight: 12 }} />
           <Key label="ΕΝΑΡΞΗ" onPress={onStart} tilt={tilt} width={W - 52} height={62} look="copper" />
           {denied && <Text style={s.err}>Χρειάζεται άδεια για κάμερα και μικρόφωνο: Ρυθμίσεις → Εφαρμογές → Ηχοσκόπιο.</Text>}
-          <Text style={s.note}>MK-8 · Τίποτα δεν φεύγει από το κινητό. Ήχος αποθηκεύεται μόνο με το κουμπί εγγραφής.</Text>
+          <Text style={s.note}>MK-9 · Τίποτα δεν φεύγει από το κινητό. Ήχος αποθηκεύεται μόνο με το κουμπί εγγραφής.</Text>
         </View>
       </ScrollView>
     </View>
@@ -148,9 +148,11 @@ type Ui = {
   left: number; // recording: seconds left
   dots: { x: number; y: number; on: boolean; now: boolean }[];
   turnTo: string | null; // learning: which side of the phone is missing
-  hiss: { zeroing: number; over: number; least: number; best: number; trend: number } | null;
+  hiss: { zeroing: number; over: number; least: number; best: number; trend: number; turn: Turn } | null;
   heat: { id: string; x: number; y: number; r: number; heat: 0 | 1 | 2 }[]; // leak mode: dots on the picture
 };
+
+const NO_TURN: Turn = { kind: 'none', x: 1, y: 0, far: 0, cm: 0 };
 
 const EMPTY_UI: Ui = {
   heard: false, fixed: false, ambiguous: true, inView: false, off: 0, turn: 0, tilt: 0, dirX: 1, dirY: 0, strength: 0,
@@ -171,7 +173,7 @@ function Scope() {
   const [learn, setLearn] = useState(0); // 0 off, 1 aim at the loudspeaker, 2 recording
   const [rec, setRec] = useState(0); // 0 off, 1 aim, 2 recording
   const [leak, setLeak] = useState(0); // 0 off, 1 instructions, 2 measuring (zeroing first)
-  const [probe, setProbe] = useState<string | null>(null); // result card
+  const [probe, setProbe] = useState<{ title: string; text: string } | null>(null); // result card
   const [tools, setTools] = useState<number | null>(null); // the tools' own screen, and the tool it opens at
   const [toast, setToast] = useState<string | null>(null);
   const [ui, setUi] = useState<Ui>(EMPTY_UI);
@@ -200,6 +202,10 @@ function Scope() {
   const recEnds = useRef(0);
   const hiss = useRef<HissEvent | null>(null);
   const leakMap = useRef(new LeakMap()).current;
+  const pilot = useRef(new Pilot()).current;
+  const guide = useRef<Guide>({ kind: 'none' });
+  const turnNow = useRef<Turn>(NO_TURN);
+  const pointer = useRef(makePointer()).current;
   const trend = useRef({ calc: new Trend(), now: 0 }).current;
   const lastAhead = useRef({ d: 0.25, at: 0 });
   const lastTick = useRef(0);
@@ -257,6 +263,25 @@ function Scope() {
     pointAt(aim, pl.inView ? { x: (pl.x - cx) / unit, y: (pl.y - cy) / unit } : side, pl.off < AHEAD);
   };
 
+  /** Leak mode: the arrow, kept in place while the phone moves. */
+  const turnAll = () => {
+    const p = pose.current;
+    const g = guide.current;
+    if (g.kind === 'none' || !p?.placed || recording.current) {
+      turnNow.current = NO_TURN;
+      pointTo(pointer, null);
+      return;
+    }
+    const v: Vec = [g.to[0] - p.px, g.to[1] - p.py, g.to[2] - p.pz];
+    const o = place(normalize(v), p, f, cx, cy, W, H);
+    let [x, y] = o.inView ? [o.x - cx, o.y - cy] : [o.dirX, o.dirY];
+    const l = Math.hypot(x, y) || 1;
+    x /= l;
+    y /= l;
+    turnNow.current = { kind: g.kind, why: g.kind === 'go' ? g.why : undefined, x, y, far: o.off, cm: 100 * Math.hypot(...v) * Math.sin(Math.min(90, o.off) * D) };
+    pointTo(pointer, turnNow.current);
+  };
+
   // ---------- start / stop ----------
   const startAudio = () => {
     startedAt.current = Date.now();
@@ -312,10 +337,10 @@ function Scope() {
       if (toolsRef.current || leakRef.current) return; // its taps would be taken for the coil's
       const pl = placement.current;
       const fixedNow = spatialMode.current ? spotIsGood(spot.current) || sure(main.current) : !!stereoTarget.current && !stereoTarget.current.ambiguous;
-      if (fixedNow && !wasFixed.current) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      if (fixedNow && !wasFixed.current) touch('tick');
       wasFixed.current = fixedNow;
       const isLocked = !!pl && conf > 0.2 && pl.off < AHEAD;
-      if (isLocked && !locked.current) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      if (isLocked && !locked.current) touch('stop');
       locked.current = isLocked;
     };
 
@@ -325,6 +350,7 @@ function Scope() {
         const cov = coverage.current;
         if (cov && p.placed) cov.map.add(roomToDevice(normalize([cov.source[0] - p.px, cov.source[1] - p.py, cov.source[2] - p.pz]), p));
         placeAll();
+        turnAll();
       }),
 
       // all microphones (spatial)
@@ -375,11 +401,15 @@ function Scope() {
         if (e.ahead) lastAhead.current = { d: e.ahead, at: t };
         // closer than the LiDAR can measure: the surface is right in front
         const d = t - lastAhead.current.at < 400 ? lastAhead.current.d : 0.15;
-        if (e.placed && e.over >= e.least) leakMap.add([e.px + e.fx * d, e.py + e.fy * d, e.pz + e.fz * d], e.over);
+        if (e.placed && !hearsUs()) {
+          const at: Vec = [e.px + e.fx * d, e.py + e.fy * d, e.pz + e.fz * d];
+          leakMap.add(at, e.over); // the quiet places count too: they tell which sides were checked
+          guide.current = pilot.next(leakMap, at, [e.fx, e.fy, e.fz], e.least, t);
+        }
         const every = tickEvery(e.over, e.least);
         if (every && !recording.current && t - lastTick.current >= every) {
           lastTick.current = t;
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          touch('up');
         }
       }),
     ];
@@ -395,14 +425,14 @@ function Scope() {
     return p?.placed && d ? [p.px + p.fx * d, p.py + p.fy * d, p.pz + p.fz * d] : null;
   };
   const saved = (name: string) =>
-    setProbe(`Εφαρμογή «Αρχεία» → Στο iPhone μου → Ηχοσκόπιο:\n${name}.wav\n${name}.json\n\nΣτείλε μου και τα δύο.`);
+    setProbe({ title: 'Αποθηκεύτηκε', text: `Εφαρμογή «Αρχεία» → Στο iPhone μου → Ηχοσκόπιο:\n${name}.wav\n${name}.json\n\nΣτείλε μου και τα δύο.` });
 
   const recordNow = async () => {
     setRec(2);
     recEnds.current = Date.now() + 10000;
     try {
       const name = await StereoDirection.record('test', 10, pointAhead());
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      feel('good');
       saved(name);
     } catch (e: any) {
       say(String(e?.message ?? 'Δεν αποθηκεύτηκε'));
@@ -439,10 +469,10 @@ function Scope() {
     coverage.current = { map: new Coverage(), source: at };
     recEnds.current = Date.now() + LEARN_S * 1000;
     setLearn(2);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    touch('stop');
     try {
       const name = await StereoDirection.record('learn', LEARN_S, at);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      feel('good');
       saved(name);
     } catch (e: any) {
       say(String(e?.message ?? 'Δεν αποθηκεύτηκε'));
@@ -454,6 +484,10 @@ function Scope() {
   // ---------- leak mode ----------
   const zeroNow = () => {
     leakMap.clear();
+    pilot.reset();
+    guide.current = { kind: 'none' };
+    turnNow.current = NO_TURN;
+    pointTo(pointer, null);
     hiss.current = null;
     trend.calc = new Trend();
     trend.now = 0;
@@ -464,6 +498,10 @@ function Scope() {
     StereoDirection.hiss(0);
     hiss.current = null;
     leakMap.clear();
+    pilot.reset();
+    guide.current = { kind: 'none' };
+    turnNow.current = NO_TURN;
+    pointTo(pointer, null);
     setLeak(0);
   };
 
@@ -519,10 +557,11 @@ function Scope() {
       const heat: Ui['heat'] = [];
       if (hs && p?.placed && leakMap.best)
         for (const d of leakMap.top(70)) {
+          if (d.over < hs.least) break; // only looked at, nothing heard
           const v: Vec = [d.p[0] - p.px, d.p[1] - p.py, d.p[2] - p.pz];
           const o = place(normalize(v), p, f, cx, cy, W, H - 230);
           if (!o.inView) continue;
-          const r = Math.max(4, Math.min(22, (f * 0.016) / Math.max(0.1, Math.hypot(...v))));
+          const r = Math.max(3, Math.min(13, (f * 0.0095) / Math.max(0.1, Math.hypot(...v))));
           heat.push({ id: d.p.map((q) => q.toFixed(3)).join(), x: o.x, y: o.y, r, heat: heatOf(d.over, leakMap.best.over) });
         }
       heat.reverse(); // the strongest are drawn last, on top
@@ -534,7 +573,7 @@ function Scope() {
       aim.warm.value = withTiming(1 - Math.max(0, Math.min(1, Math.log2(hz / 250) / 4)), { duration: 600 });
       setUi({
         turnTo: side ? TURN[side] : null,
-        hiss: hs ? { zeroing: hs.zeroing, over: hs.over, least: hs.least, best: leakMap.best?.over ?? 0, trend: trend.now } : null,
+        hiss: hs ? { zeroing: hs.zeroing, over: hs.over, least: hs.least, best: leakMap.best?.over ?? 0, trend: trend.now, turn: turnNow.current } : null,
         heat,
         heard: !!pl,
         fixed: spatialMode.current ? spatialFixed : !!stereoTarget.current,
@@ -592,7 +631,7 @@ function Scope() {
     const peak = spectrum.current?.peakHz ?? 0;
     if (peak > 0 && Math.abs(Math.log2(peak / hz)) < 0.35) hz = peak;
     setTone(hz);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    touch('stop');
     say(`Ακούω μόνο τον τόνο ${fmtHz(hz)}`);
   };
 
@@ -614,7 +653,6 @@ function Scope() {
       const o = b && q?.placed ? place(normalize([b.p[0] - q.px, b.p[1] - q.py, b.p[2] - q.pz]), q, f, cx, cy, W, H - 230) : null;
       try {
         await StereoDirection.snapshot(o?.inView ? o.x : null, o?.inView ? o.y : null, W, H, lines);
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         say('Μπήκε στις Φωτογραφίες');
       } catch (e: any) {
         say(String(e?.message ?? 'Δεν αποθηκεύτηκε'));
@@ -633,7 +671,6 @@ function Scope() {
     lines.push(extra);
     try {
       await StereoDirection.snapshot(pl?.inView ? pl.x : null, pl?.inView ? pl.y : null, W, H, lines);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       say('Μπήκε στις Φωτογραφίες');
     } catch (e: any) {
       say(String(e?.message ?? 'Δεν αποθηκεύτηκε'));
@@ -884,6 +921,7 @@ function Scope() {
           cy={cy}
           zeroS={ZERO_S}
           hiss={ui.hiss}
+          pointer={pointer}
           measuring={leak === 2}
           recording={rec === 2}
           left={ui.left}
@@ -928,6 +966,7 @@ function Scope() {
             )}
             {!spatial && <MenuItem label="Αριστερά και δεξιά" value={flip ? 'ανάποδα' : 'κανονικά'} onPress={() => setFlip((v) => !v)} />}
             <MenuItem label="Μικρόφωνα" value={spatial ? 'και τα 4' : 'στερεοφωνικά'} onPress={switchMode} />
+            <MenuItem label="Δοκιμή ήχου και δόνησης" value="2 s" onPress={() => { setMenu(false); tryFeel().then((text) => setProbe({ title: 'Ήχος και δόνηση', text })).catch(() => say('Δεν απάντησε')); }} />
           </Card>
         </Pressable>
       )}
@@ -935,8 +974,8 @@ function Scope() {
       {/* result card */}
       {probe && (
         <Card style={{ ...sheet, top: cy - 130 }}>
-          <CardTitle>Αποθηκεύτηκε</CardTitle>
-          <CardText>{probe}</CardText>
+          <CardTitle>{probe.title}</CardTitle>
+          <CardText>{probe.text}</CardText>
           <Key label="ΕΝΤΑΞΕΙ" onPress={() => setProbe(null)} tilt={tilt} width={W - 72} height={52} />
         </Card>
       )}

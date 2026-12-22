@@ -1,6 +1,6 @@
 import { NativeModule, requireNativeModule } from 'expo';
 
-import { StartResult, StereoDirectionModuleEvents } from './StereoDirection.types';
+import { FeelTest, StartResult, StereoDirectionModuleEvents } from './StereoDirection.types';
 
 declare class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
   /** Starts camera, LiDAR, microphones, ARKit and sensors. All default to true: used when the iPhone has them. */
@@ -24,6 +24,8 @@ declare class StereoDirectionModule extends NativeModule<StereoDirectionModuleEv
   feelSound(name: string, uri: string): void;
   /** Plays the sound of that name with taps: when, strength, sharpness, length (0 = a tap), repeated. False = no haptic engine. */
   feel(name: string, beats: number[]): boolean;
+  /** Plays one shape and tells what happened, to find out why nothing is heard or felt. */
+  feelTest(name: string, beats: number[]): Promise<FeelTest>;
   /** Small settings kept on the phone. */
   getSetting(key: string): string | null;
   setSetting(key: string, value: string | null): void;
