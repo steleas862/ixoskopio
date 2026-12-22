@@ -97,6 +97,33 @@ export type HissEvent = Pose & {
   ahead?: number;
 };
 
+/** Valve / contactor check: a coil's magnetic field and what followed when it was switched (about 10 per second). */
+export type MagnetEvent = {
+  /** Field that alternates with the mains, and steady field above the zero, µT; the smallest that means something. */
+  ac: number;
+  dc: number;
+  limitAc: number;
+  limitDc: number;
+  /** 0 = no field here, 1 = AC coil live, 2 = steady field (DC coil, or a magnet or iron). */
+  state: 0 | 1 | 2;
+  /** Times the field was seen to switch with the phone at rest; the last one: +1 on, −1 off, 0 none. */
+  switches: number;
+  last: -1 | 0 | 1;
+  /** Click at that moment, dB over the noise (−1 = not judged yet). */
+  click: number;
+  /** Sound level after it against before, dB (999 = not judged yet). */
+  flow: number;
+  /** Seconds since it. */
+  since: number;
+  /** Magnetometer readings per second. */
+  rate: number;
+  calibrated: boolean;
+  /** The phone is at rest. */
+  still: boolean;
+  /** Seconds of zeroing left, 0 = zeroed, −1 = zero lost. */
+  zeroing: number;
+};
+
 export type StartResult = {
   /** True when all microphones are used (4-channel spatial audio). */
   spatial: boolean;
@@ -121,6 +148,7 @@ export type StereoDirectionModuleEvents = {
   onSound: (event: SoundEvent) => void;
   onSpectrum: (event: SpectrumEvent) => void;
   onHiss: (event: HissEvent) => void;
+  onMagnet: (event: MagnetEvent) => void;
 };
 
 export type ScopePreviewProps = {

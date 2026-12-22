@@ -8,7 +8,7 @@ Pod::Spec.new do |s|
   s.platforms      = {
     :ios => '16.4'
   }
-  s.frameworks     = 'AVFoundation', 'Accelerate', 'CoreMotion', 'SoundAnalysis', 'Vision', 'ARKit', 'SceneKit'
+  s.frameworks     = 'AVFoundation', 'Accelerate', 'CoreMotion', 'SoundAnalysis', 'Vision', 'ARKit', 'SceneKit', 'CoreHaptics', 'AudioToolbox'
   s.source         = { git: '' }
   s.static_framework = true
 

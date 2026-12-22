@@ -16,6 +16,14 @@ declare class StereoDirectionModule extends NativeModule<StereoDirectionModuleEv
   setBand(low: number, high: number): void;
   /** Leak mode: zero the hiss meter for this many seconds and start "onHiss"; 0 turns it off. */
   hiss(zeroSeconds: number): void;
+  /** Valve / contactor check: zero for this many seconds and start "onMagnet"; 0 turns it off. */
+  magnet(zeroSeconds: number): void;
+  /** Keeps the haptic engine awake while a tool is open. */
+  feelReady(on: boolean): void;
+  /** Loads a sound for "feel" from a file address. */
+  feelSound(name: string, uri: string): void;
+  /** Plays the sound of that name with taps: when, strength, sharpness, length (0 = a tap), repeated. False = no haptic engine. */
+  feel(name: string, beats: number[]): boolean;
   /** Small settings kept on the phone. */
   getSetting(key: string): string | null;
   setSetting(key: string, value: string | null): void;

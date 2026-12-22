@@ -13,6 +13,11 @@ final class Recorder {
   private let kind: String
   private let truth: [String: Any]
   private let seconds: Double
+  /// Magnetometer and movement while recording: [seconds from the first sample, …]. Written by the sensor queue.
+  private var magnet: [[Double]] = []
+  private var movement: [[Double]] = []
+  private var startedAt: TimeInterval?
+  private let sensorLock = NSLock()
   private let done: (Result<String, Error>) -> Void
 
   init(kind: String, seconds: Double, truth: [String: Any], done: @escaping (Result<String, Error>) -> Void) {
@@ -20,6 +25,29 @@ final class Recorder {
     self.seconds = seconds
     self.truth = truth
     self.done = done
+  }
+
+  /// When the first sample was heard (same clock as the sensors).
+  func begins(_ t: TimeInterval) {
+    sensorLock.lock(); defer { sensorLock.unlock() }
+    if startedAt == nil { startedAt = t }
+  }
+
+  private func keep(_ list: inout [[Double]], _ t: TimeInterval, _ v: [Double], _ digits: Double) {
+    guard let t0 = startedAt else { return }
+    list.append([((t - t0) * 10000).rounded() / 10000] + v.map { ($0 * digits).rounded() / digits })
+  }
+
+  /// raw field (µT) and the phone's own part of it (0, 0, 0 when unknown).
+  func addMagnet(_ t: TimeInterval, _ v: [Double]) {
+    sensorLock.lock(); defer { sensorLock.unlock() }
+    keep(&magnet, t, v, 100)
+  }
+
+  /// rotation (rad/s), movement without gravity (g), gravity (g).
+  func addMovement(_ t: TimeInterval, _ v: [Double]) {
+    sensorLock.lock(); defer { sensorLock.unlock() }
+    keep(&movement, t, v, 10000)
   }
 
   /// pose: 9 numbers (phone axes → room), then x, y, z (metres) and 1 when the position is known.
@@ -62,6 +90,10 @@ final class Recorder {
       info["gain"] = Double(gain)
       info["poses"] = poses
       info["ios"] = UIDevice.current.systemVersion
+      sensorLock.lock()
+      info["magnet"] = magnet
+      info["movement"] = movement
+      sensorLock.unlock()
       try JSONSerialization.data(withJSONObject: info).write(to: dir.appendingPathComponent(name + ".json"))
       done(.success(name))
     } catch {

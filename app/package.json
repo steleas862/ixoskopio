@@ -3,13 +3,17 @@
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "@shopify/react-native-skia": "^2.14.0",
     "expo": "~58.1.4",
+    "expo-asset": "~58.0.21",
     "expo-camera": "~58.0.15",
     "expo-haptics": "~58.0.8",
     "expo-keep-awake": "~58.0.4",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
-    "react-native": "0.88.2"
+    "react-native": "0.88.2",
+    "react-native-reanimated": "^4.7.1",
+    "react-native-worklets": "^0.13.3"
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
@@ -23,7 +27,9 @@
     "test:fusion": "node --experimental-transform-types --no-warnings tests/fusion.test.ts",
     "test:spatial": "node --experimental-transform-types --no-warnings tests/spatial.test.ts",
     "test:leak": "node --experimental-transform-types --no-warnings tests/leak.test.ts",
-    "test": "npm run -s test:fusion && npm run -s test:spatial && npm run -s test:leak",
+    "test:shaders": "node --experimental-transform-types --no-warnings tests/shaders.test.mjs",
+    "test:magnet": "node --experimental-transform-types --no-warnings tests/magnet.test.ts",
+    "test": "npm run -s test:fusion && npm run -s test:spatial && npm run -s test:leak && npm run -s test:magnet && npm run -s test:shaders",
     "simulate": "python3 research/simulate.py"
   },
   "private": true

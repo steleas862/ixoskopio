@@ -21,6 +21,12 @@ class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
   }
   setBand(_low: number, _high: number) {}
   hiss(_zeroSeconds: number) {}
+  magnet(_zeroSeconds: number) {}
+  feelReady(_on: boolean) {}
+  feelSound(_name: string, _uri: string) {}
+  feel(_name: string, _beats: number[]) {
+    return false;
+  }
   getSetting(_key: string): string | null {
     return null;
   }

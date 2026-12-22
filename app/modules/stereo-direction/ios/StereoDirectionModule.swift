@@ -22,6 +22,7 @@ import simd
 //  • Sound type (SoundAnalysis): what is heard. "onSound" (~2/s).
 //  • Spectrum (FFT): 48 bands + strongest tone, for tone lock. "onSpectrum" (~8/s).
 //  • Leak mode: hiss level against a zero taken away from the pipes (IxHiss.c). "onHiss" (~12/s).
+//  • Valve and contactor check: a coil's magnetic field, the click and the flow after it (IxMagnet.c). "onMagnet" (~10/s).
 //  • Camera: ScopePreviewView shows the back camera from the same capture session as the microphones.
 //  • look(): what object the camera sees at a point (Vision).
 //  • snapshot(): camera frame + target + readings, saved to Photos.
@@ -107,6 +108,21 @@ public class StereoDirectionModule: Module {
   private var hissBuf = [Float](repeating: 0, count: 8)
   private var hissCount = 0
 
+  // ---------- magnetic field ----------
+  private let sensors = CMMotionManager()   // apart from `motion`: compass-corrected, so iOS also works out the phone's own field
+  private let sensorQueue: OperationQueue = {
+    let q = OperationQueue(); q.maxConcurrentOperationCount = 1; q.name = "ixoskopio.sensors"; return q
+  }()
+  private var ixMagnet: OpaquePointer?      // IxMagnet, guarded by magnetLock
+  private let magnetLock = NSLock()
+  private var magnetOn = false              // guarded by magnetLock
+  private var lastMotion: CMDeviceMotion?   // sensor queue only
+  private var magnetBuf = [Float](repeating: 0, count: 14)
+  private var magnetCount = 0
+  private var rateFrom: (t: TimeInterval, n: Int) = (0, 0)
+  private var rateTry = 0
+  private let magnetIntervals: [Double] = [0.01, 0.0115, 0.0135, 0.0165]
+
   // ---------- spectrum ----------
   private let spectrum = SpectrumMeter()
 
@@ -134,7 +150,7 @@ public class StereoDirectionModule: Module {
   public func definition() -> ModuleDefinition {
     Name("StereoDirection")
 
-    Events("onDirection", "onSpatial", "onMotion", "onSound", "onSpectrum", "onHiss")
+    Events("onDirection", "onSpatial", "onMotion", "onSound", "onSpectrum", "onHiss", "onMagnet")
 
     View(ScopePreviewView.self) {}
 
@@ -205,6 +221,7 @@ public class StereoDirectionModule: Module {
       self.lock.lock()
       self.recorder = rec
       self.lock.unlock()
+      self.startSensors()
     }
 
     // What the camera sees around a point of the screen: the likeliest names (Vision's own English ids).
@@ -234,6 +251,24 @@ public class StereoDirectionModule: Module {
       self.lock.unlock()
     }
 
+    // Valve / contactor check: zero for this many seconds and start sending "onMagnet"; 0 turns it off.
+    Function("magnet") { (zeroSeconds: Double) in
+      self.magnetLock.lock()
+      if let old = self.ixMagnet { ix_magnet_destroy(old); self.ixMagnet = nil }
+      if zeroSeconds > 0, let fresh = ix_magnet_create() {
+        ix_magnet_zero(fresh, zeroSeconds)
+        self.ixMagnet = fresh
+      }
+      self.magnetOn = self.ixMagnet != nil
+      self.magnetLock.unlock()
+      if zeroSeconds > 0 { self.startSensors() } else { self.stopSensorsIfIdle() }
+    }
+
+    // Touch and sound: keep the haptic engine awake, load a sound (file address), play a shape.
+    Function("feelReady") { (on: Bool) in Feel.shared.ready(on) }
+    Function("feelSound") { (name: String, uri: String) in Feel.shared.load(name, uri) }
+    Function("feel") { (name: String, beats: [Double]) -> Bool in Feel.shared.play(name, beats) }
+
     Function("getSetting") { (key: String) -> String? in
       UserDefaults.standard.string(forKey: "ixoskopio." + key)
     }
@@ -261,10 +296,13 @@ public class StereoDirectionModule: Module {
     }
 
     OnDestroy {
+      Feel.shared.ready(false)
       CaptureHub.shared.onFOA = nil
       CaptureHub.shared.stop()
       self.stopEngine()
       self.motion.stopDeviceMotionUpdates()
+      self.sensors.stopMagnetometerUpdates()
+      self.sensors.stopDeviceMotionUpdates()
     }
   }
 
@@ -340,6 +378,84 @@ public class StereoDirectionModule: Module {
     return best.pose
   }
 
+  // MARK: - Magnetic field
+
+  private func startSensors() {
+    if sensors.isDeviceMotionAvailable, !sensors.isDeviceMotionActive {
+      sensors.deviceMotionUpdateInterval = 1.0 / 100.0
+      let frames = CMMotionManager.availableAttitudeReferenceFrames()
+      let frame: CMAttitudeReferenceFrame = frames.contains(.xArbitraryCorrectedZVertical) ? .xArbitraryCorrectedZVertical : .xArbitraryZVertical
+      sensors.startDeviceMotionUpdates(using: frame, to: sensorQueue) { [weak self] dm, _ in
+        guard let self = self, let dm = dm else { return }
+        self.lastMotion = dm
+        self.lock.lock(); let rec = self.recorder; self.lock.unlock()
+        let w = dm.rotationRate, a = dm.userAcceleration, g = dm.gravity
+        rec?.addMovement(dm.timestamp, [w.x, w.y, w.z, a.x, a.y, a.z, g.x, g.y, g.z])
+      }
+    }
+    if sensors.isMagnetometerAvailable, !sensors.isMagnetometerActive {
+      sensors.magnetometerUpdateInterval = magnetIntervals[0]
+      sensorQueue.addOperation { self.rateTry = 0; self.rateFrom = (0, 0) }
+      sensors.startMagnetometerUpdates(to: sensorQueue) { [weak self] data, _ in
+        guard let self = self, let data = data else { return }
+        self.handleMagnet(data)
+      }
+    }
+  }
+
+  private func stopSensorsIfIdle() {
+    lock.lock(); let recording = recorder != nil; lock.unlock()
+    magnetLock.lock(); let on = magnetOn; magnetLock.unlock()
+    if recording || on { return }
+    sensors.stopMagnetometerUpdates()
+    sensors.stopDeviceMotionUpdates()
+  }
+
+  /// One magnetometer reading (sensor queue).
+  private func handleMagnet(_ data: CMMagnetometerData) {
+    let f = data.magneticField, t = data.timestamp
+    var bias = [0.0, 0.0, 0.0], known = false
+    var gyro = [0.0, 0.0, 0.0], acc = [0.0, 0.0, 0.0]
+    if let dm = lastMotion {
+      gyro = [dm.rotationRate.x, dm.rotationRate.y, dm.rotationRate.z]
+      acc = [dm.userAcceleration.x, dm.userAcceleration.y, dm.userAcceleration.z]
+      let c = dm.magneticField
+      if c.accuracy != .uncalibrated {
+        known = true
+        bias = [f.x - c.field.x, f.y - c.field.y, f.z - c.field.z]
+      }
+    }
+    lock.lock(); let rec = recorder; lock.unlock()
+    rec?.addMagnet(t, [f.x, f.y, f.z] + bias)
+
+    // Mains is 50 Hz. If the readings come at a rate that makes it look still (50 a second) or fade for long
+    // (exactly 100), ask for another rate.
+    rateFrom.n += 1
+    if rateFrom.t == 0 { rateFrom = (t, 0) }
+    if t - rateFrom.t > 2 {
+      let fs = Double(rateFrom.n) / (t - rateFrom.t), seen = ix_magnet_alias(fs)
+      if (seen < 8 || fs / 2 - seen < 0.15) && rateTry < magnetIntervals.count - 1 {
+        rateTry += 1
+        sensors.magnetometerUpdateInterval = magnetIntervals[rateTry]
+      }
+      rateFrom = (t, 0)
+    }
+
+    magnetLock.lock()
+    guard let m = ixMagnet else { magnetLock.unlock(); return }
+    if known { ix_magnet_feed(m, t, [f.x, f.y, f.z], bias, gyro, acc) } else { ix_magnet_feed(m, t, [f.x, f.y, f.z], nil, gyro, acc) }
+    magnetCount += 1
+    if magnetCount % 8 != 0 { magnetLock.unlock(); return }
+    ix_magnet_read(m, &magnetBuf)
+    let o = magnetBuf.map { Double($0) }
+    magnetLock.unlock()
+    let payload: [String: Any] = [
+      "ac": o[0], "dc": o[1], "limitAc": o[2], "limitDc": o[3], "state": Int(o[4]), "switches": Int(o[5]), "last": Int(o[6]),
+      "click": o[7], "flow": o[8], "since": o[9], "rate": o[10], "calibrated": o[11] > 0, "still": o[12] > 0, "zeroing": o[13]
+    ]
+    DispatchQueue.main.async { [weak self] in self?.sendEvent("onMagnet", payload) }
+  }
+
   // MARK: - What the camera sees at the source
 
   private func classify(_ cg: CGImage, x: Double, y: Double, viewWidth: Double, viewHeight: Double) -> [[String: Any]] {
@@ -390,12 +506,18 @@ public class StereoDirectionModule: Module {
     let m = p.matrix()
     let at = [Float(p.position.x), Float(p.position.y), Float(p.position.z)]
     if p.placed { ix_set_position(core, at) }
+    let firstHeard = heardAt - Double(n) / sr / 2     // heardAt is the middle of the buffer
+    rec?.begins(firstHeard)
     if let r = rec, r.add(ch, n, sr, pose: m + at + [p.placed ? 1 : 0]) {
       lock.lock(); recorder = nil; lock.unlock()
+      DispatchQueue.main.async { [weak self] in self?.stopSensorsIfIdle() }
       DispatchQueue.global(qos: .utility).async { r.finish() }
     }
 
     feedHiss(ch[0], n, sr, heardAt)
+    magnetLock.lock()
+    if let mag = ixMagnet { ix_magnet_sound(mag, firstHeard, sr, ch[0], Int32(n)) }
+    magnetLock.unlock()
 
     let ready = p.valid
       ? ix_feed(core, ch[0], ch[1], ch[2], ch[3], Int32(n), m)
