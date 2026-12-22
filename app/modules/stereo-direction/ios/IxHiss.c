@@ -4,24 +4,28 @@
 #include <string.h>
 
 #define N 2048
-#define HOP 1024
-#define SMOOTH 13        // readings in the running median: about 0.3 s
-#define MAXZERO 1024     // about 20 s of zeroing at most
-#define ZONES IX_HISS_ZONES
+#define LOW 9000.0       // Hz
+#define MAXZONES 24
+#define FAST 0.28        // seconds in the quick reading: this one draws the map
+#define SLOW 1.37        // seconds in the slow one: this one hears a faint leak from further away
+#define PAST 192         // readings kept: enough for SLOW at 96 kHz
+#define MAXZERO 2048
 
 struct ix_hiss {
   double rate;
+  int hop;
   float ring[N], window[N], cosT[N / 2], sinT[N / 2];
   float re[N], im[N], mag[N / 2];
   int pos, since, filled;
-  int k0[ZONES], k1[ZONES];
-  float past[SMOOTH][ZONES];
-  int count;                       // readings so far
-  float now[ZONES];                // smoothed level per zone, dB
-  float zeroRaw[MAXZERO][ZONES], zeroSm[MAXZERO][ZONES];
-  int zeroWant, zeroHave;          // zeroWant > 0 while zeroing
+  int zones, k0[MAXZONES], k1[MAXZONES], firstTop;
+  float mid[MAXZONES], weight[MAXZONES];
+  float past[PAST][MAXZONES];
+  int fast, slow, count;
+  float now[MAXZONES], calm[MAXZONES];   // smoothed level per zone, dB: quick and slow
+  float (*zeroRaw)[MAXZONES], (*zeroSm)[MAXZONES];
+  int zeroWant, zeroHave;                // zeroWant > 0 while zeroing
   int zeroed;
-  float base[ZONES], least;
+  float base[MAXZONES], least;
 };
 
 static int cmpf(const void *a, const void *b) {
@@ -35,37 +39,68 @@ static float median(float *v, int n) {
   return n & 1 ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);
 }
 
-/// Mean of the three strongest zones: a leak may miss some, and noise in a single zone shouldn't decide.
-static float score(const float *over) {
-  float s[ZONES];
-  memcpy(s, over, sizeof s);
-  qsort(s, ZONES, sizeof(float), cmpf);
-  return (s[ZONES - 1] + s[ZONES - 2] + s[ZONES - 3]) / 3;
+/// Weighted mean of the extra power per zone, in dB. Where the microphone path stops (17 kHz for the 4-channel sound,
+/// up to 24 for a single microphone) isn't known beforehand, and silent zones on top would dilute the reading, so
+/// it is worked out for several upper ends and the strongest one counts.
+static float score(const ix_hiss *h, const float *level) {
+  float sum = 0, all = 0, best = -10;
+  for (int z = 0; z < h->zones; z++) {
+    float over = level[z] - h->base[z];
+    sum += h->weight[z] * (powf(10, 0.1f * (over > 80 ? 80 : over)) - 1);
+    all += h->weight[z];
+    if (z >= h->firstTop) {
+      float mean = 1 + sum / all, db = 10 * log10f(mean > 0.1f ? mean : 0.1f);
+      if (db > best) best = db;
+    }
+  }
+  return best;
 }
 
 ix_hiss *ix_hiss_create(double rate) {
-  if (!(rate >= 36000)) return NULL;
+  if (!(rate >= 36000) || rate > 200000) return NULL;
   ix_hiss *h = (ix_hiss *)calloc(1, sizeof(ix_hiss));
   if (!h) return NULL;
+  h->zeroRaw = calloc(MAXZERO, sizeof *h->zeroRaw);
+  h->zeroSm = calloc(MAXZERO, sizeof *h->zeroSm);
+  if (!h->zeroRaw || !h->zeroSm) { ix_hiss_destroy(h); return NULL; }
   h->rate = rate;
+  h->hop = N / 2;
   for (int i = 0; i < N; i++) h->window[i] = (float)(0.5 - 0.5 * cos(2 * M_PI * i / N));
   for (int i = 0; i < N / 2; i++) {
     h->cosT[i] = (float)cos(2 * M_PI * i / N);
     h->sinT[i] = (float)-sin(2 * M_PI * i / N);
   }
-  for (int z = 0; z < ZONES; z++) {
-    h->k0[z] = (int)ceil((7000 + 2000 * z) * N / rate);
-    int k1 = (int)ceil((9000 + 2000 * z) * N / rate);
+  double top = rate / 2, wide = (top - LOW) / MAXZONES;
+  if (wide < 1000) wide = 1000;
+  h->zones = (int)((top - LOW) / wide + 1e-6);
+  if (h->zones > MAXZONES) h->zones = MAXZONES;
+  h->firstTop = h->zones - 1;
+  for (int z = 0; z < h->zones; z++) {
+    double a = LOW + wide * z, b = a + wide;
+    h->k0[z] = (int)ceil(a * N / rate);
+    int k1 = (int)ceil(b * N / rate);
     h->k1[z] = k1 < N / 2 ? k1 : N / 2;
+    h->mid[z] = (float)(0.5 * (a + b));
+    h->weight[z] = (float)pow(0.5 * (a + b) / 17000, 6);
+    if (b >= 16999 && z < h->firstTop) h->firstTop = z;
   }
+  h->fast = (int)(FAST * rate / h->hop + 0.5);
+  h->slow = (int)(SLOW * rate / h->hop + 0.5);
+  if (h->slow > PAST) h->slow = PAST;
+  if (h->fast > h->slow) h->fast = h->slow;
   return h;
 }
 
-void ix_hiss_destroy(ix_hiss *h) { free(h); }
+void ix_hiss_destroy(ix_hiss *h) {
+  if (!h) return;
+  free(h->zeroRaw);
+  free(h->zeroSm);
+  free(h);
+}
 
 void ix_hiss_zero(ix_hiss *h, double seconds) {
-  int want = (int)(seconds * h->rate / HOP);
-  h->zeroWant = want < SMOOTH ? SMOOTH : want > MAXZERO ? MAXZERO : want;
+  int want = (int)(seconds * h->rate / h->hop);
+  h->zeroWant = want < h->fast + 8 ? h->fast + 8 : want > MAXZERO ? MAXZERO : want;
   h->zeroHave = 0;
   h->zeroed = 0;
   h->count = 0;
@@ -73,7 +108,7 @@ void ix_hiss_zero(ix_hiss *h, double seconds) {
 
 float ix_hiss_zeroing(const ix_hiss *h) {
   if (h->zeroed) return 0;
-  return h->zeroWant > 0 ? (float)((h->zeroWant - h->zeroHave) * HOP / h->rate) : -1;
+  return h->zeroWant > 0 ? (float)((h->zeroWant - h->zeroHave) * h->hop / h->rate) : -1;
 }
 
 static void spectrum(ix_hiss *h) {
@@ -99,46 +134,55 @@ static void spectrum(ix_hiss *h) {
 }
 
 static void finish_zero(ix_hiss *h) {
-  float col[MAXZERO], over[ZONES];
-  int n = h->zeroHave;
-  for (int z = 0; z < ZONES; z++) {
+  static const float quietest = 1.0f, loudest = 8.0f;
+  int n = h->zeroHave, m = 0;
+  float *col = malloc((size_t)(n > 0 ? n : 1) * sizeof(float));
+  if (!col) { h->least = 2; h->zeroed = 1; h->zeroWant = 0; return; }
+  for (int z = 0; z < h->zones; z++) {
     for (int i = 0; i < n; i++) col[i] = h->zeroRaw[i][z];
     h->base[z] = median(col, n);
   }
-  // how far the smoothed reading wanders with no leak: three times its 90 % point, never under 2 dB
-  int m = 0;
-  for (int i = SMOOTH - 1; i < n; i++) {
-    for (int z = 0; z < ZONES; z++) over[z] = h->zeroSm[i][z] - h->base[z];
-    col[m++] = fabsf(score(over));
-  }
+  // how far the smoothed reading wanders with no leak: three times its 90 % point, never under 1 dB
+  for (int i = h->fast - 1; i < n; i++) col[m++] = fabsf(score(h, h->zeroSm[i]));
   qsort(col, (size_t)m, sizeof(float), cmpf);
-  float wander = 3 * col[(int)(0.9f * (m - 1))];
-  h->least = wander < 2 ? 2 : wander > 8 ? 8 : wander;
+  float wander = m > 0 ? 3 * col[(int)(0.9f * (m - 1))] : 2;
+  h->least = wander < quietest ? quietest : wander > loudest ? loudest : wander;
+  free(col);
   h->zeroed = 1;
   h->zeroWant = 0;
 }
 
+static void smooth(const ix_hiss *h, int want, float *out) {
+  float v[PAST];
+  int have = h->count < want ? h->count : want;
+  for (int z = 0; z < h->zones; z++) {
+    for (int i = 0; i < have; i++) v[i] = h->past[(h->count - 1 - i) % PAST][z];
+    out[z] = median(v, have);
+  }
+}
+
 static void step(ix_hiss *h) {
   spectrum(h);
-  float tmp[N / 2], raw[ZONES];
-  for (int z = 0; z < ZONES; z++) {
+  float tmp[N / 2], raw[MAXZONES] = {0};
+  for (int z = 0; z < h->zones; z++) {
     int n = h->k1[z] - h->k0[z];
     memcpy(tmp, h->mag + h->k0[z], (size_t)n * sizeof(float));
     // the median of noise power is ln 2 of its mean; N² · 3/8 undoes window and FFT gain
-    raw[z] = 10 * log10f(median(tmp, n) / 0.6931f / (0.375f * N * N) * 1.0f + 1e-20f);
+    raw[z] = 10 * log10f(median(tmp, n) / 0.6931f / (0.375f * N * N) + 1e-20f);
   }
-  memcpy(h->past[h->count % SMOOTH], raw, sizeof raw);
+  memcpy(h->past[h->count % PAST], raw, sizeof raw);
   h->count++;
-  int have = h->count < SMOOTH ? h->count : SMOOTH;
-  for (int z = 0; z < ZONES; z++) {
-    float v[SMOOTH];
-    for (int i = 0; i < have; i++) v[i] = h->past[i][z];
-    h->now[z] = median(v, have);
-  }
+  if (h->count >= PAST * 1000000) h->count -= PAST * 500000;   // stays aligned with `past`
+  smooth(h, h->fast, h->now);
   if (h->zeroWant > 0) {
     memcpy(h->zeroRaw[h->zeroHave], raw, sizeof raw);
     memcpy(h->zeroSm[h->zeroHave], h->now, sizeof raw);
-    if (++h->zeroHave >= h->zeroWant) finish_zero(h);
+    if (++h->zeroHave >= h->zeroWant) {
+      finish_zero(h);
+      memcpy(h->calm, h->base, sizeof h->calm);
+    }
+  } else if (h->count % 4 == 0) {
+    smooth(h, h->slow, h->calm);
   }
 }
 
@@ -149,7 +193,7 @@ int ix_hiss_feed(ix_hiss *h, const float *x, int n) {
     h->ring[h->pos] = isfinite(v) ? v : 0;
     h->pos = (h->pos + 1) & (N - 1);
     if (h->filled < N) h->filled++;
-    if (++h->since >= HOP && h->filled >= N) {
+    if (++h->since >= h->hop && h->filled >= N) {
       h->since = 0;
       step(h);
       fresh = 1;
@@ -160,13 +204,20 @@ int ix_hiss_feed(ix_hiss *h, const float *x, int n) {
 
 int ix_hiss_read(const ix_hiss *h, float *out8) {
   if (!h->zeroed) return 0;
-  float level = 0;
-  for (int z = 0; z < ZONES; z++) {
-    out8[2 + z] = h->now[z] - h->base[z];
-    level += h->now[z] / ZONES;
+  float level = 0, most = -1000;
+  int at = 0;
+  for (int z = 0; z < h->zones; z++) {
+    float over = h->now[z] - h->base[z];
+    if (over > most) { most = over; at = z; }
+    level += h->now[z] / h->zones;
   }
-  out8[0] = score(out8 + 2);
+  out8[0] = score(h, h->now);
   out8[1] = h->least;
-  out8[7] = level;
+  out8[2] = score(h, h->calm);
+  out8[3] = 0.55f * h->least;
+  out8[4] = h->mid[at];
+  out8[5] = most;
+  out8[6] = level;
+  out8[7] = (float)h->zones;
   return 1;
 }

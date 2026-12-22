@@ -1,6 +1,6 @@
 import { NativeModule, requireNativeModule } from 'expo';
 
-import { FeelTest, StartResult, StereoDirectionModuleEvents } from './StereoDirection.types';
+import { FeelTest, LeakMic, StartResult, StereoDirectionModuleEvents } from './StereoDirection.types';
 
 declare class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
   /** Starts camera, LiDAR, microphones, ARKit and sensors. All default to true: used when the iPhone has them. */
@@ -16,6 +16,8 @@ declare class StereoDirectionModule extends NativeModule<StereoDirectionModuleEv
   setBand(low: number, high: number): void;
   /** Leak mode: zero the hiss meter for this many seconds and start "onHiss"; 0 turns it off. */
   hiss(zeroSeconds: number): void;
+  /** Leak mode takes one microphone for itself, to hear above 17 kHz (true), or gives it back (false). */
+  leakMic(on: boolean): Promise<LeakMic>;
   /** Valve / contactor check: zero for this many seconds and start "onMagnet"; 0 turns it off. */
   magnet(zeroSeconds: number): void;
   /** Keeps the haptic engine awake while a tool is open. */

@@ -11,11 +11,13 @@ import { LENS } from './shader';
 
 const effect = Skia.RuntimeEffect.Make(LENS)!;
 /** dB above zero with the ring full. */
-const FULL = 45;
+const FULL = 30;
 
 /** go: which way to turn, on the screen; far: degrees still to go; cm: along the surface. */
 export type Turn = { kind: 'none' | 'scan' | 'go' | 'here'; why?: 'back' | 'look'; x: number; y: number; far: number; cm: number };
-export type HissView = { zeroing: number; over: number; least: number; best: number; trend: number; turn: Turn };
+export type HissView = { zeroing: number; over: number; least: number;
+  /** Too weak to draw, but there: heard over a second and a half. */
+  faint: boolean; best: number; trend: number; turn: Turn };
 /** Where the arrows point; written with every movement of the phone, without drawing the screen again. */
 export function makePointer() {
   return { x: makeMutable(1), y: makeMutable(0), go: makeMutable(0), scan: makeMutable(0), far: makeMutable(0), lock: makeMutable(0) };
@@ -71,6 +73,7 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
 
   const zeroing = measuring && (!hiss || hiss.zeroing > 0);
   const heard = !!hiss && !zeroing && hiss.over >= hiss.least;
+  const faint = !!hiss && !zeroing && !heard && hiss.faint;
   const turn = hiss && !zeroing ? hiss.turn : null;
   const here = turn?.kind === 'here';
 
@@ -114,7 +117,7 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
   }, [here, click]);
   // how long nothing has been heard, seconds
   const quietSince = useRef(0);
-  if (!measuring || zeroing || heard || (hiss && hiss.best > hiss.least)) quietSince.current = 0;
+  if (!measuring || zeroing || heard || faint || (hiss && hiss.best > hiss.least)) quietSince.current = 0;
   else if (!quietSince.current) quietSince.current = Date.now();
   const quietFor = quietSince.current ? (Date.now() - quietSince.current) / 1000 : 0;
 
@@ -166,6 +169,8 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
                 : [`Δες και ${word}`, 'Μήπως εκεί είναι πιο δυνατό.']
             : heard
               ? ['Ακούγεται σφύριγμα', 'Πέρνα αργά γύρω από εδώ.']
+              : faint
+                ? ['Κάτι ακούγεται αχνά', 'Πλησίασε αργά, είναι κάπου κοντά.']
               : quietFor > 12
                 ? ['Δεν ακούω σφύριγμα', 'Μήπως έπαιζε ήδη στον μηδενισμό; Ξανακάν\' τον.']
                 : ['Ψάξε αργά', 'Πάνω από τη σωλήνα, 5-10 cm μακριά.'];

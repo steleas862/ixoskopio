@@ -84,18 +84,26 @@ export type SpectrumEvent = {
   maxHz: number;
 };
 
-/** Leak mode: steady high-frequency noise (7–17 kHz) compared with the zero (about 12 per second). */
+/** Leak mode: steady noise above 9 kHz, the higher the more it counts, compared with the zero (about 12 per second). */
 export type HissEvent = Pose & {
   /** Seconds of zeroing left, 0 when zeroed. */
   zeroing: number;
   /** dB above zero, and the smallest value that means something here. */
   over: number;
   least: number;
-  /** dB above zero at 7–9, 9–11, 11–13, 13–15 and 15–17 kHz. */
-  zones: number[];
+  /** The same over the last 1.4 s: hears a fainter leak, but too slow to draw with. */
+  calm: number;
+  calmLeast: number;
+  /** The frequency that rose most, Hz. */
+  topHz: number;
+  /** The leak microphone stopped: the 4 channels took over and the zero is gone. Nothing else is filled in. */
+  lost?: boolean;
   /** Metres to the surface under the crosshair (LiDAR), when known. */
   ahead?: number;
 };
+
+/** Leak mode's own microphone. on = false: the 4 channels do the work, which end at 17 kHz. */
+export type LeakMic = { on: boolean; why?: string; rate?: number; mic?: string };
 
 /** Valve / contactor check: a coil's magnetic field and what followed when it was switched (about 10 per second). */
 export type MagnetEvent = {

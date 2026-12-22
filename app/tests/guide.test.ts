@@ -10,7 +10,7 @@ const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.
 
 type Run = { err: number; time: number; ended: boolean; turns: number };
 /** Wall at y = 0.5 m, the phone looks at it. noise: dB of each reading; hand: cm of tremble; pipe: only a strip can be measured. */
-function run(noise: number, heading: number, start: [number, number], strength: number): Run {
+function run(noise: number, heading: number, start: [number, number], strength: number, real = 0): Run {
   const c = Math.cos(heading), n = Math.sin(heading);
   const turnV = (v: Vec): Vec => [v[0] * c + v[1] * n, -v[0] * n + v[1] * c, v[2]];
   const leak: [number, number] = [0, 0];
@@ -20,10 +20,12 @@ function run(noise: number, heading: number, start: [number, number], strength: 
   const fwd = turnV([0, 1, 0]);
   for (let t = 0; t < 60000; t += 85) {
     const d = Math.hypot(x - leak[0], z - leak[1]);
-    const over = strength - 20 * Math.log10(Math.hypot(d, 0.07) / 0.07) + gauss() * noise;
+    // real > 0: the lighter as it was recorded (8.4 dB at 5 cm, 0.95 at 30), with the phone this far from the wall
+    const over = (real ? 10 * Math.log10(1 + 5.9 * (0.05 / Math.hypot(d, real)) ** 2) : strength - 20 * Math.log10(Math.hypot(d, 0.07) / 0.07)) + gauss() * noise;
+    const least = real ? 1.2 : 3;
     const aim = turnV([x + gauss() * 0.004, 0.5, 1.4 + z + gauss() * 0.004]);
-    if (over >= 3) map.add(aim, over);
-    const g = pilot.next(map, aim, fwd, 3, t);
+    if (real || over >= 3) map.add(aim, over);
+    const g = pilot.next(map, aim, fwd, least, t);
     if (g.kind === 'here') return { err: d, time: t / 1000, ended: true, turns };
     let tx = 0, tz = 0;
     if (g.kind === 'none') {
@@ -63,6 +65,15 @@ for (const [name, noise, strength] of [['ήσυχα', 0.4, 26], ['θόρυβος
   assert.ok(done.length >= 55, name);
   assert.ok(med(err) < 8, name);
   assert.ok(Math.max(...err) < 30, name);
+}
+
+// the real gas of a lighter, 5 and 8 cm from the wall
+for (const [near, enough] of [[0.05, 55], [0.08, 50]] as const) {
+  const all: Run[] = [];
+  for (let i = 0; i < 60; i++) all.push(run(0.2, i * 0.7, [(rnd() - 0.5) * 0.9, (rnd() - 0.5) * 0.6], 0, near));
+  const done = all.filter((r) => r.ended), err = done.map((r) => r.err * 100);
+  console.log(`αναπτήρας στα ${near * 100} cm: τέλος ${done.length}/60, λάθος ${med(err).toFixed(1)} cm (χειρότερο ${Math.max(...err).toFixed(1)}), ${med(done.map((r) => r.time)).toFixed(0)} s`);
+  assert.ok(done.length >= enough && med(err) < 8 && Math.max(...err) < 30, String(near));
 }
 
 // nothing heard: no arrow

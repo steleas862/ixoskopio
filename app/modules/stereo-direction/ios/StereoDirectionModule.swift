@@ -108,6 +108,17 @@ public class StereoDirectionModule: Module {
   private var hissBuf = [Float](repeating: 0, count: 8)
   private var hissCount = 0
 
+  // ---------- the leak microphone ----------
+  // The 4-channel sound ends at 17 kHz (measured), and gas from a small hole is loudest above that. So leak mode listens
+  // to one microphone the plain way. If that fails it stays with the 4 channels.
+  private var bare: AVAudioEngine?          // session queue only
+  private var bareWatch: NSObjectProtocol?  // session queue only
+  private var bareTries = 0                 // session queue only
+  private var bareSetup = false             // session queue only: the audio session is set up its way
+  private var bareOn = false                // guarded by lock: the hiss meter listens to this microphone and nothing else
+  private var bareHeard = 0                 // guarded by lock: buffers so far
+  private var bareInfo: [String: Any] = [:] // guarded by lock
+
   // ---------- magnetic field ----------
   private let sensors = CMMotionManager()   // apart from `motion`: compass-corrected, so iOS also works out the phone's own field
   private let sensorQueue: OperationQueue = {
@@ -165,6 +176,7 @@ public class StereoDirectionModule: Module {
         guard let self = self else { return }
         self.lock.lock(); self.pendingReset = true; self.lock.unlock()
       }
+      hub.onSessionQueue { self.stopBare() }
       hub.start(wantSpatial: wantSpatial ?? true, wantLidar: wantLidar ?? true, wantAR: wantAR ?? true) { spatial in
         if hub.usingAR { self.motion.stopDeviceMotionUpdates() } else { self.startMotion() }
         if spatial { self.stopEngine() }
@@ -197,7 +209,7 @@ public class StereoDirectionModule: Module {
     AsyncFunction("stop") { (promise: Promise) in
       self.stopEngine()
       self.motion.stopDeviceMotionUpdates()
-      CaptureHub.shared.stop { promise.resolve(true) }
+      CaptureHub.shared.stop(before: { self.stopBare() }, done: { promise.resolve(true) })
     }
 
     // Metres to the surface under the crosshair (LiDAR), nil when unknown.
@@ -211,6 +223,9 @@ public class StereoDirectionModule: Module {
       let p = self.currentPose()
       var info: [String: Any] = ["truthRoom": [p.forward.x, p.forward.y, p.forward.z]]
       if let t = truth, t.count == 3 { info["truthPoint"] = t }
+      self.lock.lock()
+      if self.bareOn { info["microphone"] = self.bareInfo }
+      self.lock.unlock()
       let rec = Recorder(kind: kind, seconds: seconds, truth: info) { result in
         switch result {
         case .success(let name): promise.resolve(name)
@@ -248,6 +263,12 @@ public class StereoDirectionModule: Module {
       self.lock.lock()
       self.pendingHiss = zeroSeconds
       self.lock.unlock()
+    }
+
+    // Leak mode takes one microphone for itself (true) or gives it back to the 4 channels (false).
+    // Resolves with "on": false when the 4 channels have to do.
+    AsyncFunction("leakMic") { (on: Bool, promise: Promise) in
+      self.leakMic(on) { promise.resolve($0) }
     }
 
     // Valve / contactor check: zero for this many seconds and start sending "onMagnet"; 0 turns it off.
@@ -300,7 +321,7 @@ public class StereoDirectionModule: Module {
     OnDestroy {
       Feel.shared.ready(false)
       CaptureHub.shared.onFOA = nil
-      CaptureHub.shared.stop()
+      CaptureHub.shared.stop(before: { self.stopBare() })
       self.stopEngine()
       self.motion.stopDeviceMotionUpdates()
       self.sensors.stopMagnetometerUpdates()
@@ -516,7 +537,8 @@ public class StereoDirectionModule: Module {
       DispatchQueue.global(qos: .utility).async { r.finish() }
     }
 
-    feedHiss(ch[0], n, sr, heardAt)
+    lock.lock(); let elsewhere = bareOn; lock.unlock()
+    if !elsewhere { feedHiss(ch[0], n, sr, heardAt) }
     magnetLock.lock()
     if let mag = ixMagnet { ix_magnet_sound(mag, firstHeard, sr, ch[0], Int32(n)) }
     magnetLock.unlock()
@@ -577,7 +599,7 @@ public class StereoDirectionModule: Module {
     if ixHissRate != sr { return }
     guard ix_hiss_feed(meter, w, Int32(n)) == 1 else { return }
     hissCount += 1
-    if hissCount % 4 != 0 { return }
+    if hissCount % max(1, Int((sr / 1024 / 12).rounded())) != 0 { return }   // about 12 a second
 
     // the reading is a median of the last 0.3 s: match it with where the phone was in the middle of it
     var payload = poseAt(heardAt - 0.15).dict()
@@ -585,9 +607,204 @@ public class StereoDirectionModule: Module {
     let known = ix_hiss_read(meter, &hissBuf) == 1
     payload["over"] = known ? Double(hissBuf[0]) : 0
     payload["least"] = known ? Double(hissBuf[1]) : 0
-    payload["zones"] = known ? hissBuf[2..<7].map { Double($0) } : [0, 0, 0, 0, 0]
+    payload["calm"] = known ? Double(hissBuf[2]) : 0
+    payload["calmLeast"] = known ? Double(hissBuf[3]) : 0
+    payload["topHz"] = known ? Double(hissBuf[4]) : 0
     if let d = CaptureHub.shared.distance(x: 0, y: 0, z: -1) { payload["ahead"] = d }
     DispatchQueue.main.async { [weak self] in self?.sendEvent("onHiss", payload) }
+  }
+
+  // MARK: - The leak microphone
+
+  private func leakMic(_ on: Bool, _ done: @escaping ([String: Any]) -> Void) {
+    let hub = CaptureHub.shared
+    if !on {
+      giveMicBack("", done)
+      return
+    }
+    hub.lendMicrophone { free in
+      guard free else { done(["on": false, "why": "shared session"]); return }
+      self.bareTries = 0
+      do { try self.startBare() } catch {
+        self.giveMicBack(error.localizedDescription, done)
+        return
+      }
+      self.waitForBare(8, done)
+    }
+  }
+
+  /// Looks up to `left` times, 0.15 s apart, whether sound arrives; if not, the 4 channels take over again.
+  private func waitForBare(_ left: Int, _ done: @escaping ([String: Any]) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
+      self.lock.lock()
+      let on = self.bareOn, heard = self.bareHeard
+      var info = self.bareInfo
+      self.lock.unlock()
+      if !on { done(["on": false, "why": "stopped"]); return }
+      if heard > 1 {
+        Feel.shared.recordingStarted()
+        info["on"] = true
+        done(info)
+        self.watchBare(heard)
+      } else if left > 0 {
+        self.waitForBare(left - 1, done)
+      } else {
+        self.giveMicBack("silent", done)
+      }
+    }
+  }
+
+  /// While leak mode has its microphone: is sound still coming? If it stopped, start it again, and after three tries go
+  /// back to the 4 channels. The zero belonged to the other microphone then, so it is thrown away and the screen told.
+  private func watchBare(_ before: Int) {
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+      self.lock.lock()
+      let on = self.bareOn, heard = self.bareHeard
+      self.lock.unlock()
+      if !on { return }
+      if heard != before { self.watchBare(heard); return }
+      CaptureHub.shared.onSessionQueue {
+        self.lock.lock(); let still = self.bareOn; self.lock.unlock()
+        if !still { return }
+        self.bareTries += 1
+        if self.bareTries <= 3, (try? self.startBare()) != nil {
+          self.watchBare(-1)
+          return
+        }
+        self.loseBare()
+      }
+    }
+  }
+
+  private func loseBare() {
+    lock.lock(); pendingHiss = 0; lock.unlock()
+    giveMicBack("lost") { _ in
+      var payload = self.currentPose().dict()
+      payload["lost"] = true
+      DispatchQueue.main.async { [weak self] in self?.sendEvent("onHiss", payload) }
+    }
+  }
+
+  private func giveMicBack(_ why: String, _ done: @escaping ([String: Any]) -> Void) {
+    CaptureHub.shared.takeMicrophoneBack({ self.stopBare() }, {
+      Feel.shared.recordingStarted()
+      done(["on": false, "why": why])
+    })
+  }
+
+  /// Session queue. One microphone (the one next to the cameras) with as little processing as iOS allows.
+  private func startBare() throws {
+    stopBare()
+    bareSetup = true
+    let audio = AVAudioSession.sharedInstance()
+    try audio.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
+    try? audio.setPreferredSampleRate(96000)      // iOS gives what the microphone can do: 48000 as far as is known
+    try audio.setActive(true)
+    if let mic = audio.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+      try? audio.setPreferredInput(mic)
+      if let back = (mic.dataSources ?? []).first(where: { $0.orientation == AVAudioSession.Orientation.back }) {
+        if (back.supportedPolarPatterns ?? []).contains(AVAudioSession.PolarPattern.omnidirectional) {
+          try? back.setPreferredPolarPattern(AVAudioSession.PolarPattern.omnidirectional)
+        }
+        try? mic.setPreferredDataSource(back)
+      }
+    }
+
+    let engine = AVAudioEngine()
+    let input = engine.inputNode
+    let format = input.outputFormat(forBus: 0)
+    guard format.sampleRate >= 36000, format.channelCount > 0 else {
+      throw NSError(domain: "StereoDirection", code: 2, userInfo: [NSLocalizedDescriptionKey: "no format"])
+    }
+    let rate = format.sampleRate
+    let info: [String: Any] = [
+      "rate": rate,
+      "session": audio.sampleRate,
+      "channels": Int(format.channelCount),
+      "mic": audio.inputDataSource?.dataSourceName ?? audio.currentRoute.inputs.first?.portName ?? "",
+      "gain": Double(audio.inputGain),
+      "mode": audio.mode.rawValue
+    ]
+    lock.lock(); bareOn = true; bareHeard = 0; bareInfo = info; lock.unlock()
+
+    input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in
+      guard let self = self, let data = buffer.floatChannelData else { return }
+      let n = Int(buffer.frameLength)
+      if n == 0 { return }
+      let sound = Array(UnsafeBufferPointer(start: data[0], count: n))
+      let first = when.isHostTimeValid
+        ? AVAudioTime.seconds(forHostTime: when.hostTime)
+        : ProcessInfo.processInfo.systemUptime - Double(n) / rate
+      CaptureHub.shared.audioQueue.async { self.processBare(sound, rate, first) }
+    }
+    engine.prepare()
+    do { try engine.start() } catch {
+      input.removeTap(onBus: 0)
+      lock.lock(); bareOn = false; lock.unlock()
+      throw error
+    }
+    bare = engine
+    // iOS stops the engine when the way the sound comes in changes (headphones plugged in, for one)
+    bareWatch = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+      CaptureHub.shared.onSessionQueue {
+        guard let self = self, self.bare === engine, !engine.isRunning, self.bareTries < 3 else { return }
+        self.bareTries += 1
+        do { try self.startBare() } catch { self.loseBare() }
+      }
+    }
+  }
+
+  /// Session queue.
+  private func stopBare() {
+    lock.lock(); bareOn = false; lock.unlock()
+    if let watch = bareWatch { NotificationCenter.default.removeObserver(watch); bareWatch = nil }
+    if let engine = bare {
+      engine.inputNode.removeTap(onBus: 0)
+      engine.stop()
+      bare = nil
+    }
+    if !bareSetup { return }
+    bareSetup = false
+    // leave nothing behind that the 4 channels would inherit
+    let audio = AVAudioSession.sharedInstance()
+    try? audio.setPreferredSampleRate(48000)
+    if let mic = audio.availableInputs?.first(where: { $0.portType == .builtInMic }) { try? mic.setPreferredDataSource(nil) }
+    try? audio.setPreferredInput(nil)
+    try? audio.setMode(.default)
+  }
+
+  /// Audio queue: one buffer of the leak microphone; `first` is when its first sample was heard.
+  private func processBare(_ sound: [Float], _ sr: Double, _ first: TimeInterval) {
+    lock.lock()
+    let on = bareOn
+    bareHeard += 1
+    var rec = recorder
+    lock.unlock()
+    if !on { return }
+    sound.withUnsafeBufferPointer { all in
+      guard let base = all.baseAddress else { return }
+      var from = 0
+      while from < all.count {
+        let n = min(1024, all.count - from)
+        let start = first + Double(from) / sr, middle = start + Double(n) / sr / 2
+        if let r = rec {
+          let p = poseAt(middle)
+          r.begins(start)
+          let at = [Float(p.position.x), Float(p.position.y), Float(p.position.z), p.placed ? 1 : 0]
+          if r.add([base + from], n, sr, pose: p.matrix() + at) {
+            rec = nil
+            lock.lock(); recorder = nil; lock.unlock()
+            DispatchQueue.main.async { [weak self] in self?.stopSensorsIfIdle() }
+            DispatchQueue.global(qos: .utility).async { r.finish() }
+          }
+        }
+        if let s = spectrum.push(base + from, n, sr) {
+          DispatchQueue.main.async { [weak self] in self?.sendEvent("onSpectrum", s) }
+        }
+        feedHiss(base + from, n, sr, middle)
+        from += n
+      }
+    }
   }
 
   // MARK: - B. Stereo fallback (AVAudioEngine)

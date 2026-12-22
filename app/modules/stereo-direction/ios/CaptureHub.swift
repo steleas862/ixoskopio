@@ -16,7 +16,8 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
 
   let session = AVCaptureSession()
   private let sessionQueue = DispatchQueue(label: "ixoskopio.session")
-  private let audioQueue = DispatchQueue(label: "ixoskopio.foa")
+  /// Everything heard is worked on here, whichever way it was recorded.
+  let audioQueue = DispatchQueue(label: "ixoskopio.foa")
   private let videoQueue = DispatchQueue(label: "ixoskopio.video")
   private let depthQueue = DispatchQueue(label: "ixoskopio.depth")
   private let videoOutput = AVCaptureVideoDataOutput()
@@ -38,6 +39,7 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
   private(set) var usingAR = false
   private let arAudio = AVCaptureSession()
   private var arAudioReady: Bool?
+  private var lent = false       // leak mode has the microphone; session queue only
   private let arQueue = DispatchQueue(label: "ixoskopio.ar")
   private var arDepth: (map: CVPixelBuffer, k: simd_float3x3, size: CGSize)?
   /// The camera's transform, whether ARKit knows its position, and when (same clock as the motion sensors).
@@ -56,13 +58,14 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
   /// Starts camera and sensors; the spatial microphones, the LiDAR and ARKit when wanted and available.
   func start(wantSpatial: Bool, wantLidar: Bool, wantAR: Bool, done: @escaping (Bool) -> Void) {
     sessionQueue.async {
+      self.lent = false
       if wantAR && wantSpatial && ARWorldTrackingConfiguration.isSupported && self.prepareArAudio() {
         if self.session.isRunning { self.session.stopRunning() }
         self.startAR()
         // ARKit first, microphones a moment later: that order is the one that was tested.
         self.sessionQueue.asyncAfter(deadline: .now() + 1.0) {
           if !self.usingAR { done(false); return }
-          if !self.arAudio.isRunning { self.arAudio.startRunning() }
+          if !self.lent && !self.arAudio.isRunning { self.arAudio.startRunning() }
           done(true)
         }
         return
@@ -78,13 +81,42 @@ final class CaptureHub: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
     }
   }
 
-  func stop(done: (() -> Void)? = nil) {
+  func stop(before: (() -> Void)? = nil, done: (() -> Void)? = nil) {
     sessionQueue.async {
+      before?()
+      self.lent = false
       self.stopAR()
       if self.session.isRunning { self.session.stopRunning() }
       done?()
     }
   }
+
+  // MARK: - Lending the microphone to leak mode
+
+  /// The 4-channel session lets go of the microphones while ARKit keeps running. `work` gets false when that is not
+  /// possible (camera and microphones share one session).
+  func lendMicrophone(_ work: @escaping (Bool) -> Void) {
+    sessionQueue.async {
+      guard self.usingAR, self.arAudioReady == true else { work(false); return }
+      self.lent = true
+      if self.arAudio.isRunning { self.arAudio.stopRunning() }
+      work(true)
+    }
+  }
+
+  /// `letGo` stops whatever used the microphone; then the 4 channels start again.
+  func takeMicrophoneBack(_ letGo: @escaping () -> Void, _ done: @escaping () -> Void) {
+    sessionQueue.async {
+      letGo()
+      if self.lent {
+        self.lent = false
+        if self.usingAR && !self.arAudio.isRunning { self.arAudio.startRunning() }
+      }
+      done()
+    }
+  }
+
+  func onSessionQueue(_ work: @escaping () -> Void) { sessionQueue.async(execute: work) }
 
   // MARK: - AR mode
 

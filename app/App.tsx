@@ -40,7 +40,7 @@ const AHEAD = 8;
 const D = Math.PI / 180;
 
 /** Shown at the start and in the menu, so it is clear which build is on the phone. */
-const VERSION = 'MK-11';
+const VERSION = 'MK-12';
 /** Leak mode: seconds of zeroing. */
 const ZERO_S = 4;
 /** Teaching the microphones: seconds. */
@@ -150,7 +150,7 @@ type Ui = {
   left: number; // recording: seconds left
   dots: { x: number; y: number; on: boolean; now: boolean }[];
   turnTo: string | null; // learning: which side of the phone is missing
-  hiss: { zeroing: number; over: number; least: number; best: number; trend: number; turn: Turn } | null;
+  hiss: { zeroing: number; over: number; least: number; faint: boolean; best: number; trend: number; turn: Turn } | null;
   heat: { id: string; x: number; y: number; r: number; heat: 0 | 1 | 2 }[]; // leak mode: dots on the picture
 };
 
@@ -175,6 +175,7 @@ function Scope() {
   const [learn, setLearn] = useState(0); // 0 off, 1 aim at the loudspeaker, 2 recording
   const [rec, setRec] = useState(0); // 0 off, 1 aim, 2 recording
   const [startsIn, setStartsIn] = useState(0); // counting down to a leak recording
+  const [leakHigh, setLeakHigh] = useState(() => StereoDirection.getSetting('leakmic') !== 'off');
   const [leak, setLeak] = useState(0); // 0 off, 1 instructions, 2 measuring (zeroing first)
   const [probe, setProbe] = useState<{ title: string; text: string } | null>(null); // result card
   const [tools, setTools] = useState<number | null>(null); // the tools' own screen, and the tool it opens at
@@ -222,6 +223,9 @@ function Scope() {
   const toolsRef = useRef(false);
   toolsRef.current = tools !== null;
   const leakRef = useRef(false);
+  /** Leak mode: resolves when its microphone is ready, and how high it hears, kHz. */
+  const micReady = useRef<Promise<{ on: boolean }>>(Promise.resolve({ on: false }));
+  const leakTop = useRef(17);
   leakRef.current = leak > 0;
   const recording = useRef(false);
   recording.current = rec === 2;
@@ -319,7 +323,14 @@ function Scope() {
   useEffect(() => {
     startAudio();
     const sub = AppState.addEventListener('change', (st) => {
-      if (st === 'active') startAudio();
+      if (st === 'active')
+        startAudio().then(() => {
+          if (!leakRef.current) return;
+          const was = leakTop.current;
+          openMic().then(() => {
+            if (leakTop.current !== was) setLeak(1); // another way of listening: the old zero means nothing
+          });
+        });
       else StereoDirection.stop();
     });
     return () => {
@@ -403,6 +414,16 @@ function Scope() {
 
       // leak mode
       StereoDirection.addListener('onHiss', (e) => {
+        if (e.lost) {
+          if (!leakRef.current) return;
+          hiss.current = null;
+          leakTop.current = 17;
+          guide.current = { kind: 'none' };
+          pointTo(pointer, null);
+          setLeak(1);
+          say('Σταμάτησε το μικρόφωνο, κάνε ξανά Μηδενισμό');
+          return;
+        }
         hiss.current = e;
         if (e.zeroing > 0) return;
         const t = now();
@@ -507,7 +528,30 @@ function Scope() {
   };
 
   // ---------- leak mode ----------
-  const zeroNow = () => {
+  /** Opening leak mode: ask for the microphone that hears above 17 kHz. */
+  const openMic = () => {
+    const wanted = StereoDirection.getSetting('leakmic') !== 'off';
+    micReady.current = wanted ? StereoDirection.leakMic(true).catch(() => ({ on: false })) : Promise.resolve({ on: false });
+    return micReady.current.then((m) => {
+      leakTop.current = m.on ? 24 : 17;
+      return m.on;
+    });
+  };
+  /** Leaving it: the 4 channels again. If they stay silent, start everything anew. */
+  const closeMic = () => {
+    const asked = Date.now();
+    micReady.current
+      .then(() => StereoDirection.leakMic(false))
+      .catch(() => null)
+      .then(() => {
+        setTimeout(() => {
+          if (lastAudio.current < asked && !leakRef.current && AppState.currentState === 'active') StereoDirection.stop().then(startAudio);
+        }, 3500);
+      });
+  };
+  const zeroNow = async () => {
+    await micReady.current;
+    if (!leakRef.current) return; // left meanwhile
     leakMap.clear();
     pilot.reset();
     guide.current = { kind: 'none' };
@@ -520,7 +564,9 @@ function Scope() {
     setLeak(2);
   };
   const endLeak = () => {
+    if (!leakRef.current) return;
     StereoDirection.hiss(0);
+    closeMic();
     hiss.current = null;
     leakMap.clear();
     pilot.reset();
@@ -599,7 +645,7 @@ function Scope() {
       aim.warm.value = withTiming(1 - Math.max(0, Math.min(1, Math.log2(hz / 250) / 4)), { duration: 600 });
       setUi({
         turnTo: side ? TURN[side] : null,
-        hiss: hs ? { zeroing: hs.zeroing, over: hs.over, least: hs.least, best: leakMap.best?.over ?? 0, trend: trend.now, turn: turnNow.current } : null,
+        hiss: hs ? { zeroing: hs.zeroing, over: hs.over, least: hs.least, faint: hs.calm >= hs.calmLeast, best: leakMap.best?.over ?? 0, trend: trend.now, turn: turnNow.current } : null,
         heat,
         heard: !!pl,
         fixed: spatialMode.current ? spatialFixed : !!stereoTarget.current,
@@ -673,7 +719,7 @@ function Scope() {
     const lines = [`ΗΧΟΣΚΟΠΙΟ · ${stamp}`];
     if (leak && ui.hiss) {
       const b = leakMap.best;
-      lines.push(`ΣΦΥΡΙΓΜΑ 7-17 kHz: +${pad(Math.max(0, ui.hiss.over), 1)} dB ΤΩΡΑ · +${pad(Math.max(0, ui.hiss.best), 1)} dB ΤΟ ΜΕΓΙΣΤΟ`);
+      lines.push(`ΣΦΥΡΙΓΜΑ 9-${leakTop.current} kHz: +${pad(Math.max(0, ui.hiss.over), 1)} dB ΤΩΡΑ · +${pad(Math.max(0, ui.hiss.best), 1)} dB ΤΟ ΜΕΓΙΣΤΟ`);
       lines.push('ΘΕΛΕΙ ΕΠΙΒΕΒΑΙΩΣΗ ΜΕ ΣΑΠΟΥΝΑΔΑ Ή ΑΝΙΧΝΕΥΤΗ');
       const q = pose.current;
       const o = b && q?.placed ? place(normalize([b.p[0] - q.px, b.p[1] - q.py, b.p[2] - q.pz]), q, f, cx, cy, W, H - 230) : null;
@@ -972,6 +1018,7 @@ function Scope() {
           onLeak={() => {
             setTools(null);
             setLeak(1);
+            openMic();
           }}
         />
       )}
@@ -991,6 +1038,15 @@ function Scope() {
               </>
             )}
             {!spatial && <MenuItem label="Αριστερά και δεξιά" value={flip ? 'ανάποδα' : 'κανονικά'} onPress={() => setFlip((v) => !v)} />}
+            {spatial && !!info?.ar && (
+              <MenuItem
+                label="Μικρόφωνο διαρροής" value={leakHigh ? 'έως 24 kHz' : 'έως 17 kHz'}
+                onPress={() => {
+                  StereoDirection.setSetting('leakmic', leakHigh ? 'off' : 'on');
+                  setLeakHigh(!leakHigh);
+                }}
+              />
+            )}
             <MenuItem label="Μικρόφωνα" value={spatial ? 'και τα 4' : 'στερεοφωνικά'} onPress={switchMode} />
             <MenuItem label="Δοκιμή ήχου και δόνησης" value="2 s" onPress={() => { setMenu(false); tryFeel().then((text) => setProbe({ title: 'Ήχος και δόνηση', text })).catch(() => say('Δεν απάντησε')); }} />
           </Card>

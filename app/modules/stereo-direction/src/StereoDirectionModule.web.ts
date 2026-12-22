@@ -21,6 +21,9 @@ class StereoDirectionModule extends NativeModule<StereoDirectionModuleEvents> {
   }
   setBand(_low: number, _high: number) {}
   hiss(_zeroSeconds: number) {}
+  async leakMic(_on: boolean) {
+    return { on: false };
+  }
   magnet(_zeroSeconds: number) {}
   feelReady(_on: boolean) {}
   feelSound(_name: string, _uri: string) {}
