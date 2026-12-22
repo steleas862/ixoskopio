@@ -4,6 +4,7 @@ import { Canvas, Fill, Shader, Skia, useClock } from '@shopify/react-native-skia
 import Animated, { Easing, makeMutable, useAnimatedStyle, useDerivedValue, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 
 import { feel, hush, touch } from '../lib/feel';
+import { Card, CardText, CardTitle } from './Card';
 import { Aperture, Back, Dot, Key } from './Key';
 import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, PX, glide, useTilt } from './room';
 import { LENS } from './shader';
@@ -34,7 +35,7 @@ export function pointTo(p: Pointer, t: Turn | null) {
 }
 
 /** Leak mode: the instrument's ring as a lens over the camera. The coloured dots on the picture are drawn below it. */
-export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring, recording, left, onZero, onPhoto, onRecord, onEnd }: {
+export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring, recording, startsIn, left, onZero, onPhoto, onRecord, onEnd }: {
   width: number;
   height: number;
   /** Height of the crosshair on the screen. */
@@ -45,11 +46,14 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
   /** False until the first zero. */
   measuring: boolean;
   recording: boolean;
+  /** Counting down to a recording, 0 = not. */
+  startsIn: number;
   /** Recording: seconds left. */
   left: number;
   onZero: () => void;
   onPhoto: () => void;
-  onRecord: () => void;
+  /** label: what is being recorded, for the file's name. */
+  onRecord: (label: string) => void;
   onEnd: () => void;
 }) {
   const tilt = useTilt();
@@ -61,6 +65,9 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
   const click = useSharedValue(0);
   const [asked, setAsked] = useState(false); // key pressed, native side about to start
   const unit = Math.min(W, H * 0.462);
+  const [ask, setAsk] = useState(false);
+  const [what, setWhat] = useState(0);
+  const [far, setFar] = useState(1);
 
   const zeroing = measuring && (!hiss || hiss.zeroing > 0);
   const heard = !!hiss && !zeroing && hiss.over >= hiss.least;
@@ -141,7 +148,9 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
     }, 260);
   };
 
-  const [title, text] = recording
+  const [title, text] = startsIn > 0
+    ? [`Ξεκινάει σε ${startsIn}`, what === 0 ? 'Πάτα τον αναπτήρα τώρα, χωρίς φλόγα.' : 'Κράτα το κινητό ακίνητο.']
+    : recording
     ? [`Γράφει · ${left}`, 'Κράτα το κινητό ακίνητο μέχρι να τελειώσει.']
     : !measuring
       ? ['Ένα μέτρο μακριά', 'Μακριά από τις σωλήνες, με ό,τι δουλεύει γύρω να συνεχίσει. Πάτα Μηδενισμός και κράτα το ακίνητο.']
@@ -197,24 +206,73 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
           <Key
             label={!measuring ? 'ΜΗΔΕΝΙΣΜΟΣ' : zeroing ? 'ΜΕΤΡΑΕΙ' : 'ΞΑΝΑ ΜΗΔΕΝΙΣΜΟΣ'}
             onPress={press} tilt={tilt} width={W - 40 - 2 * side - 24} height={side}
-            look={measuring ? 'dark' : 'copper'} led={measuring ? AMBER : undefined} lit={zeroing} disabled={zeroing || recording}
+            look={measuring ? 'dark' : 'copper'} led={measuring ? AMBER : undefined} lit={zeroing} disabled={zeroing || recording || startsIn > 0}
           />
           <Key icon={<Aperture />} accessibilityLabel="Φωτογραφία" onPress={() => { feel('shot'); onPhoto(); }} tilt={tilt} width={side} height={side} radius={side / 2} disabled={!measuring || zeroing} />
           <Key
-            icon={<Dot color={recording ? '#ff3b2e' : '#8f2a22'} />} accessibilityLabel="Εγγραφή δοκιμής" onPress={onRecord}
-            tilt={tilt} width={side} height={side} radius={side / 2} disabled={!measuring || zeroing || recording}
+            icon={<Dot color={recording ? '#ff3b2e' : '#8f2a22'} />} accessibilityLabel="Εγγραφή δοκιμής" onPress={() => setAsk(true)}
+            tilt={tilt} width={side} height={side} radius={side / 2} disabled={!measuring || zeroing || recording || startsIn > 0}
           />
         </View>
       </Animated.View>
+
+      {ask && (
+        <View style={s.askBack}>
+          <Card style={{ marginHorizontal: 16, marginBottom: small ? 14 : 30 }}>
+            <CardTitle>Τι γράφουμε;</CardTitle>
+            <View style={s.row}>
+              {SOURCES.map((o, i) => (
+                <Key key={o.id} label={o.name} onPress={() => setWhat(i)} tilt={tilt} width={(W - 72 - 20) * (i === 0 ? 0.42 : 0.29)} height={50} led={AMBER} lit={what === i} />
+              ))}
+            </View>
+            {what < 2 && (
+              <>
+                <CardText>Πόσο μακριά είναι από την πάνω άκρη του κινητού;</CardText>
+                <View style={s.row}>
+                  {DISTANCES.map((o, i) => (
+                    <Key key={o} label={o} onPress={() => setFar(i)} tilt={tilt} width={(W - 72 - 20) / 3} height={50} led={AMBER} lit={far === i} />
+                  ))}
+                </View>
+              </>
+            )}
+            <CardText>
+              {what === 0
+                ? 'Το αέριο του αναπτήρα παίρνει φωτιά: άνοιξε παράθυρο, και καμία φλόγα, τσιγάρο ή σπίθα κοντά. Κράτα το πατημένο 10 δευτερόλεπτα, όχι παραπάνω.'
+                : what === 1
+                  ? 'Μόνο άζωτο, ποτέ ψυκτικό επίτηδες. Κράτα το κινητό ακίνητο.'
+                  : 'Ο χώρος όπως είναι, χωρίς σφύριγμα. Χρειάζεται για σύγκριση.'}
+            </CardText>
+            <View style={s.row}>
+              <Key
+                label="ΕΓΓΡΑΦΗ" tilt={tilt} width={(W - 72 - 10) * 0.62} height={54} look="copper"
+                onPress={() => {
+                  setAsk(false);
+                  onRecord(what === 2 ? 'leak-none' : `leak-${SOURCES[what].id}-${DISTANCES[far].replace(' ', '')}`);
+                }}
+              />
+              <Key label="ΑΚΥΡΟ" onPress={() => setAsk(false)} tilt={tilt} width={(W - 72 - 10) * 0.38} height={54} />
+            </View>
+          </Card>
+        </View>
+      )}
     </View>
   );
 }
+
+const SOURCES = [
+  { id: 'lighter', name: 'ΑΝΑΠΤΗΡΑΣ' },
+  { id: 'nitrogen', name: 'ΑΖΩΤΟ' },
+  { id: 'none', name: 'ΤΙΠΟΤΑ' },
+];
+const DISTANCES = ['5 cm', '30 cm', '1 m'];
 
 function wordOf(t: Turn) {
   return Math.abs(t.x) >= Math.abs(t.y) ? (t.x > 0 ? 'δεξιά' : 'αριστερά') : t.y > 0 ? 'κάτω' : 'πάνω';
 }
 
 const s = StyleSheet.create({
+  askBack: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' },
+  row: { flexDirection: 'row', gap: 10 },
   top: { position: 'absolute', top: 58, left: 20, right: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   topText: { fontFamily: FONT, fontSize: 13, fontWeight: '600', letterSpacing: 3.2, color: DIM },
   panel: { position: 'absolute', left: 20, right: 20, justifyContent: 'space-between' },

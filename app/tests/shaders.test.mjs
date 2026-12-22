@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 const require = createRequire(import.meta.url);
 const bin = require.resolve('canvaskit-wasm/bin/full/canvaskit.js').replace('canvaskit.js', '');
 const CK = await require('canvaskit-wasm/bin/full/canvaskit.js')({ locateFile: (f) => bin + f });
-const { INSTRUMENT, LENS } = await import('../instruments/shader.ts');
+const { INSTRUMENT, LENS, GLASS } = await import('../instruments/shader.ts');
 const { KEY, LAMP, DIAL } = await import('../instruments/surfaces.ts');
-const { ORB } = await import('../instruments/orb.ts');
+const { ORB: orb } = await import('../instruments/orb.ts');
+const ORB = orb(GLASS);
 const senders = { INSTRUMENT: 'Instrument.tsx', LENS: 'Leak.tsx', KEY: 'Key.tsx', LAMP: 'Lamp.tsx', DIAL: 'Dial.tsx', ORB: 'Orb.tsx' };
 for (const [name, code] of Object.entries({ INSTRUMENT, LENS, KEY, LAMP, DIAL, ORB })) {
   let why = '';

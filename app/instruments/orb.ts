@@ -5,7 +5,7 @@
  * inside the ring, to the rim when it is outside. Straight ahead, everything gathers in the middle. With nothing to hear,
  * the light hangs in the ring like a curtain and waits.
  */
-export const ORB = `
+export const ORB = (glass: string) => `
 uniform float2 uSize; uniform float uUnit; uniform float uPx; uniform float uCy; uniform float uT; uniform float uWake; uniform float2 uTilt;
 uniform float2 uAim;      // the sound, in units from the middle (y down)
 uniform float uStrength;  // how sure
@@ -14,6 +14,8 @@ uniform float uAhead;     // straight ahead
 uniform float uListen;    // nothing heard yet
 uniform float uWarm;      // colour: 0 cold (high sounds), 1 warm (low)
 uniform float uSpread;    // how wide the arm is, radians
+uniform float uGo;        // the arrows are lit
+uniform float uSure;      // 0 cool: only a guess … 1 amber: it is there
 
 const float PI = 3.14159265;
 const float RING = 0.455;
@@ -26,6 +28,7 @@ float noise(float2 p) {
 float3 aces(float3 x) { return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 float turn(float a) { return a - 2.0 * PI * floor(a / (2.0 * PI) + 0.5); }
 
+${glass}
 half4 main(float2 xy) {
   float2 q = (xy - float2(uSize.x * 0.5, uCy)) / uUnit;
   float px = uPx / uUnit, r = length(q), ang = atan(q.y, q.x), rn = r / RING;
@@ -51,7 +54,7 @@ half4 main(float2 xy) {
     float w = (mix(0.10, 0.17, main1) + mix(0.12, uSpread * 0.8, main1) * smoothstep(0.10, 1.0, rn)) * (0.85 + 0.3 * noise(float2(uT * 0.7 + fi, 3.0)));
     float body = exp(-sq(d / w)), shell = exp(-sq((abs(d) - w * 1.15) / (w * 0.42)));
     float along = smoothstep(reach + 0.10, reach - 0.12, rn) * (0.30 + 0.85 * pow(rn / max(reach, 0.15), 2.4) + 0.8 * exp(-rn / 0.14));
-    float amt = mix(0.24 * (1.0 - 0.75 * uStrength), 0.35 + 0.95 * uStrength, main1) * pulse * heard;
+    float amt = mix(0.24 * (1.0 - 0.75 * uStrength), 0.35 + 0.95 * uStrength, main1) * pulse * heard * (1.0 - mix(0.45, 0.68, main1) * uGo);
     float3 tint = i == 2 ? warm : mix(film, cool, 0.35 * fi);
     float silk = 0.72 + 0.55 * noise(float2(d * 9.0 + fi, rn * 2.2 - uT * 1.1));
     col += (tint * body * silk * 0.80 + mix(warm, cool, smoothstep(-w, w, d * (i == 1 ? -1.0 : 1.0))) * shell * 0.62) * along * amt * in1;
@@ -67,7 +70,7 @@ half4 main(float2 xy) {
   // ---- the star in the middle
   float tips = 0.72 + 0.28 * cos(ang * 5.0 + uT * 0.5) * smoothstep(0.0, 0.03, r);
   float core = exp(-r / (0.010 * tips + 0.014 * gather)) * 1.5 + exp(-r / (0.040 - 0.006 * gather)) * (0.20 + 0.34 * gather) * pulse;
-  col += mix(film, float3(1.0), 0.4) * core * heard * (0.45 + 0.55 * uStrength);
+  col += mix(film, float3(1.0), 0.4) * core * heard * (0.45 + 0.55 * uStrength) * (1.0 - 0.50 * gather);
 
   // ---- curtain: threads of light hung in a globe
   if (uListen > 0.002) {
@@ -83,6 +86,19 @@ half4 main(float2 xy) {
     col += (mix(float3(0.46, 0.60, 0.92), float3(0.92, 0.97, 1.0), clamp(ends + drip, 0.0, 1.0)) * (ends * 1.05 + fall + drip) * thread * 1.75) * globe * breath * uListen * in1;
     col += float3(0.42, 0.56, 0.90) * exp(-sq(length(float2(q.x, q.y * 0.9)) / (gr * 0.85))) * 0.055 * uListen;
   }
+
+  // ---- arrows: turn this way. Outside the ring they stand wide, towards a spot on the picture they draw together
+  float shade = 0.0;
+  float3 amber = mix(float3(0.34, 0.60, 1.0), float3(1.0, 0.27, 0.045), uSure), hot = mix(float3(0.42, 0.68, 1.0), float3(1.0, 0.46, 0.11), uSure);
+  if (uGo > 0.004) {
+    float wide = smoothstep(0.42, 1.0, aimR); float2 a = uAim / max(length(uAim), 1e-4);
+    float3 arrows = chevrons(q, a, mix(0.080, 0.170, wide), mix(0.044, 0.080, wide), mix(0.60, 1.0, wide), amber, hot, fract(uT * mix(0.70, 1.15, uSure)), uGo, px, shade);
+    // they lie on top of the light, not in it
+    col = col * (1.0 - min(shade * 1.30, 0.94)) + arrows;
+    float beacon = exp(-sq(turn(ang - aimA) / 0.20));
+    col += hot * beacon * (exp(-sq((r - RING) / 0.0036)) * 1.3 + exp(-abs(r - RING) / 0.020) * 0.40) * uGo * wide * (0.65 + 0.35 * sin(uT * 6.0));
+  }
+  if (gather > 0.004) col += corners(q, gather, float3(1.0, 0.62, 0.30), 0.62, px, shade);
 
   // ---- the ring and its air
   float side = 0.5 + 0.5 * cos(ang - aimA + 0.9 * sin(uT * 0.17));
@@ -101,6 +117,6 @@ half4 main(float2 xy) {
   // the room outside the ring steps back; far up and down it goes black, for the words
   float around = smoothstep(RING - px, RING + px, r) * mix(0.70, 1.0, smoothstep(0.48, 0.80, abs(q.y)));
   float sink = smoothstep(RING - 0.16, RING, r) * 0.34 * in1 + mix(0.36, 0.66, uListen);
-  float cover = max(max(around, sink) * mix(1.0, uWake, 0.5), max(col.r, max(col.g, col.b)) * 0.92);
+  float cover = max(max(max(around, sink), shade * uWake) * mix(1.0, uWake, 0.5), max(col.r, max(col.g, col.b)) * 0.92);
   return half4(half3(min(col, float3(1.0))), half(cover));
 }`;

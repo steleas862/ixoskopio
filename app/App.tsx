@@ -20,7 +20,7 @@ import { Card, CardText, CardTitle } from './instruments/Card';
 import { Aperture, Key, Lines } from './instruments/Key';
 import { Leak, makePointer, pointTo, type Turn } from './instruments/Leak';
 import { Orb, makeAim, pointAt } from './instruments/Orb';
-import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, ICE, useTilt } from './instruments/room';
+import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, ICE, glide, useTilt } from './instruments/room';
 import { Tools } from './instruments/Tools';
 
 // Above 1.7 kHz the iPhone's 4 channels point the wrong way (measured on an iPhone 18 Pro: a sound straight
@@ -40,7 +40,7 @@ const AHEAD = 8;
 const D = Math.PI / 180;
 
 /** Shown at the start and in the menu, so it is clear which build is on the phone. */
-const VERSION = 'MK-10';
+const VERSION = 'MK-11';
 /** Leak mode: seconds of zeroing. */
 const ZERO_S = 4;
 /** Teaching the microphones: seconds. */
@@ -82,7 +82,7 @@ export default function App() {
 // ---------- intro ----------
 const STEPS = [
   'Κούνα αργά το κινητό δεξιά και αριστερά, για να καταλάβει το δωμάτιο.',
-  'Περπάτα ένα με δύο μέτρα στο πλάι όσο ακούγεται ο ήχος. Το φως γέρνει προς τα εκεί που έρχεται.',
+  'Ακολούθα τα βέλη. Γαλάζια σημαίνει ίσως: περπάτα λίγο στο πλάι. Πορτοκαλί σημαίνει ότι είναι προς τα εκεί.',
   'Στα ΕΡΓΑΛΕΙΑ είναι η διαρροή, η μαγνητική και το ρελέ.',
 ];
 function Intro({ onStart, denied }: { onStart: () => void; denied: boolean }) {
@@ -174,6 +174,7 @@ function Scope() {
   const [menu, setMenu] = useState(false);
   const [learn, setLearn] = useState(0); // 0 off, 1 aim at the loudspeaker, 2 recording
   const [rec, setRec] = useState(0); // 0 off, 1 aim, 2 recording
+  const [startsIn, setStartsIn] = useState(0); // counting down to a leak recording
   const [leak, setLeak] = useState(0); // 0 off, 1 instructions, 2 measuring (zeroing first)
   const [probe, setProbe] = useState<{ title: string; text: string } | null>(null); // result card
   const [tools, setTools] = useState<number | null>(null); // the tools' own screen, and the tool it opens at
@@ -458,14 +459,21 @@ function Scope() {
   };
 
   /** Leak mode: ten seconds with the phone held still. */
-  const recordLeak = async () => {
+  const recordLeak = async (label: string) => {
+    // three seconds to get the other hand ready
+    for (let i = 3; i > 0; i--) {
+      setStartsIn(i);
+      feel('tick');
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    setStartsIn(0);
     setRec(2);
     feel('rec');
     await new Promise((r) => setTimeout(r, 350));
     hush(true);
     recEnds.current = Date.now() + 10000;
     try {
-      const name = await StereoDirection.record('leak', 10, pointAhead());
+      const name = await StereoDirection.record(label, 10, pointAhead());
       hush(false);
       feel('rec');
       saved(name);
@@ -585,6 +593,7 @@ function Scope() {
       const side = cov?.map.next() ?? null;
       const now = { duration: 220 };
       aim.strength.value = withTiming(spatialMode.current ? (m ? (spatialFixed ? 0.45 + 0.55 * m.strength : 0.4 * m.strength) : 0) : inst.current.conf, now);
+      glide(aim.sure, spatialFixed && !(m && m.age > 1.5 && !q3) ? 1 : 0, { duration: 420 });
       aim.spread.value = withTiming(Math.max(0.16, Math.min(0.6, ((m?.spread ?? 20) * D) * 1.1)), now);
       const hz = sp?.peakHz || 1000;
       aim.warm.value = withTiming(1 - Math.max(0, Math.min(1, Math.log2(hz / 250) / 4)), { duration: 600 });
@@ -715,7 +724,6 @@ function Scope() {
   const sideways = across >= 5 && across >= rise;
   const wordX = turn < 0 ? 'αριστερά' : 'δεξιά';
   const wordY = up > 0 ? 'πάνω' : 'κάτω';
-  const cap = (t: string) => t[0].toUpperCase() + t.slice(1);
   // the big number is what to do next: how far to turn, or how far it is
   const number = !heard || maybe ? null : ahead ? (ui.distance ? fmtM(ui.distance) : null) : `${Math.round(behind || sideways ? across : Math.max(rise, across))}°`;
   const title = !heard
@@ -727,9 +735,9 @@ function Scope() {
         : maybe
           ? 'Ίσως μπροστά σου'
           : sideways
-            ? `${cap(wordX)}${rise >= 7 ? ` · ${Math.round(rise)}° ${wordY}` : ''}`
+            ? `Στρίψε ${wordX}${rise >= 7 ? ` · ${Math.round(rise)}° ${wordY}` : ''}`
             : rise >= 7
-              ? `${cap(wordY)}${across >= 5 ? ` · ${Math.round(across)}° ${wordX}` : ''}`
+              ? `Πιο ${wordY}${across >= 5 ? ` · ${Math.round(across)}° ${wordX}` : ''}`
               : 'Σχεδόν μπροστά';
   const sub = !heard
     ? ''
@@ -941,6 +949,7 @@ function Scope() {
           pointer={pointer}
           measuring={leak === 2}
           recording={rec === 2}
+          startsIn={startsIn}
           left={ui.left}
           onZero={zeroNow}
           onPhoto={takePhoto}

@@ -77,6 +77,48 @@ const RING = `
   col += mark * tick;
 `;
 
+/** Arrows and corners of lit glass, for the screens with the camera behind. Needs sq(). */
+export const GLASS = `
+float seg(float2 p, float2 a, float2 b) { float2 pa = p - a, ba = b - a; return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)); }
+/** A bar of glass with light inside: d from its spine, w its half width; lamp overhead. */
+float3 bar(float d, float w, float lift, float3 dye, float power, float px) {
+  float in1 = smoothstep(px, -px, d - w), h = sqrt(max(1.0 - sq(min(d / w, 1.0)), 0.0));
+  float3 body = dye * (0.16 + 1.15 * power * (0.35 + 0.65 * h)) + float3(1.0, 0.86, 0.70) * power * pow(h, 5.0) * 0.55;
+  float edge = smoothstep(0.55, 1.0, d / w) * lift;
+  body += float3(0.95, 0.97, 1.0) * edge * 0.55 + float3(1.0) * smoothstep(0.75, 0.98, h) * max(lift, 0.0) * 0.14;
+  return body * in1 + dye * power * (exp(-max(d - w, 0.0) / 0.007) * 0.55 + exp(-max(d - w, 0.0) / 0.026) * 0.20) * (1.0 - in1);
+}
+/**
+ * Three chevrons of lit glass pointing along a; the light runs through them, outwards. base: where the first one stands,
+ * scale: their size. shade gets the shadow they throw on the picture behind.
+ */
+float3 chevrons(float2 q, float2 a, float base, float gap, float scale, float3 dye, float3 hot, float beat, float on, float px, inout float shade) {
+  float2 side2 = float2(-a.y, a.x), leg = float2(-0.044, 0.074); float3 sum = float3(0.0);
+  float u = dot(q, a), v = dot(q, side2);
+  float2 sh = q - float2(0.0, 0.010); float us = dot(sh, a), vs = abs(dot(sh, side2));
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i), size = (1.0 - 0.13 * (2.0 - fi)) * scale, at = base + gap * fi, w = 0.0125 * size;
+    float2 p = float2(u - at, abs(v)) / size;
+    float d = seg(p, float2(0.0), leg) * size;
+    // the pulse passes from the inner one to the outer one, then rests
+    float pass = beat * 1.75 - 0.22 - fi * 0.30, power = (0.16 + 1.0 * exp(-sq(pass / 0.20)) + 0.35 * exp(-max(pass, 0.0) / 0.22) * step(0.0, pass)) * on;
+    // which face looks up at the lamp
+    float2 off = p - leg * clamp(dot(p, leg) / dot(leg, leg), 0.0, 1.0); off.y *= sign(v);
+    float2 n = off.x * a + off.y * side2; float lift = clamp(-n.y / max(length(n), 1e-4), -0.2, 1.0);
+    sum += bar(d, w, lift, mix(dye, hot, clamp(power, 0.0, 1.0)), power, px) * on;
+    shade = max(shade, smoothstep(w + 0.016, w - 0.004, seg(float2(us - at, vs) / size, float2(0.0), leg) * size) * 0.72 * on);
+  }
+  return sum;
+}
+/** Four corners closing in on the middle: found. how 0…1. */
+float3 corners(float2 q, float how, float3 dye, float power, float px, inout float shade) {
+  float ease = 1.0 - sq(1.0 - how), R2 = mix(0.235, 0.102, ease), arm = 0.036;
+  float2 c = abs(q) - R2; float d = min(seg(c, float2(0.0), float2(-arm, 0.0)), seg(c, float2(0.0), float2(0.0, -arm)));
+  shade = max(shade, smoothstep(0.022, 0.004, d) * 0.5 * how);
+  return bar(d, 0.0085, q.y < 0.0 ? 0.8 : 0.1, dye, power * how, px) * smoothstep(0.0, 0.25, how);
+}
+`;
+
 export const INSTRUMENT = `
 uniform shader iK0; uniform shader iK1; uniform shader iK2; uniform shader iK3; uniform shader iK4; uniform shader iK5;
 uniform shader iGlow; uniform shader iMask; uniform shader iMoved; uniform shader iDepth;
@@ -210,15 +252,7 @@ uniform float uFar;       // 0 almost there … 1 far
 uniform float uLock;      // found: the corners have closed
 const float SOAK = 0.36;   // the picture behind must stay readable
 ${HEAD}
-float seg(float2 p, float2 a, float2 b) { float2 pa = p - a, ba = b - a; return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)); }
-/** A bar of glass with light inside: d from its spine, w its half width; lamp overhead. */
-float3 bar(float d, float w, float lift, float3 dye, float power, float px) {
-  float in1 = smoothstep(px, -px, d - w), h = sqrt(max(1.0 - sq(min(d / w, 1.0)), 0.0));
-  float3 body = dye * (0.16 + 1.15 * power * (0.35 + 0.65 * h)) + float3(1.0, 0.86, 0.70) * power * pow(h, 5.0) * 0.55;
-  float edge = smoothstep(0.55, 1.0, d / w) * lift;
-  body += float3(0.95, 0.97, 1.0) * edge * 0.55 + float3(1.0) * smoothstep(0.75, 0.98, h) * max(lift, 0.0) * 0.14;
-  return body * in1 + dye * power * (exp(-max(d - w, 0.0) / 0.007) * 0.55 + exp(-max(d - w, 0.0) / 0.026) * 0.20) * (1.0 - in1);
-}
+${GLASS}
 half4 main(float2 xy) {
   float2 q = (xy - float2(uSize.x * 0.5, uCy)) / uUnit;
   float px = uPx / uUnit;
@@ -228,35 +262,15 @@ ${RING}
   float lit2 = max(uGo, uScan);
   if (lit2 > 0.004) {
     float sweep = step(uGo, uScan);
-    float2 a = mix(uDir / max(length(uDir), 1e-4), float2(q.x < 0.0 ? -1.0 : 1.0, 0.0), sweep), side2 = float2(-a.y, a.x);
-    float u = dot(q, a), v = dot(q, side2);
-    float gap = mix(0.068, 0.082, uFar), base = mix(0.165, 0.182, uFar), beat = fract(uT * mix(mix(0.85, 1.25, uFar), 0.55, sweep));
-    for (int i = 0; i < 3; i++) {
-      float fi = float(i), size = 1.0 - 0.13 * (2.0 - fi);
-      float2 p = float2(u - base - gap * fi, abs(v)) / size;
-      float d = seg(p, float2(0.0, 0.0), float2(-0.044, 0.074)) * size, w = 0.0125 * size;
-      // the pulse passes from the inner one to the outer one, then rests
-      float pass = beat * 1.75 - 0.22 - fi * 0.30, power = (0.16 + 1.0 * exp(-sq(pass / 0.20)) + 0.35 * exp(-max(pass, 0.0) / 0.22) * step(0.0, pass)) * lit2;
-      // which face looks up at the lamp
-      float2 mid = float2(-0.044, 0.074) * clamp(dot(p, float2(-0.044, 0.074)) / 0.007412, 0.0, 1.0), off2 = p - mid; off2.y *= sign(v);
-      float2 n2 = off2.x * a + off2.y * side2; float lift = clamp(-n2.y / max(length(n2), 1e-4), -0.2, 1.0);
-      float3 dye = mix(mix(float3(1.0, 0.27, 0.045), float3(1.0, 0.46, 0.11), clamp(power, 0.0, 1.0)), float3(0.30, 0.58, 1.0), sweep);
-      col += bar(d, w, lift, dye, power * mix(1.0, 0.80, sweep), px) * lit2;
-      float2 sh = q - float2(0.0, 0.010); float2 ps = float2(dot(sh, a) - base - gap * fi, abs(dot(sh, side2))) / size;
-      shade = max(shade, smoothstep(w + 0.016, w - 0.004, seg(ps, float2(0.0), float2(-0.044, 0.074)) * size) * 0.72 * lit2);
-    }
+    float2 a = mix(uDir / max(length(uDir), 1e-4), float2(q.x < 0.0 ? -1.0 : 1.0, 0.0), sweep);
+    col += chevrons(q, a, mix(0.165, 0.182, uFar), mix(0.068, 0.082, uFar), 1.0, mix(float3(1.0, 0.27, 0.045), float3(0.30, 0.58, 1.0), sweep), mix(float3(1.0, 0.46, 0.11), float3(0.30, 0.58, 1.0), sweep),
+      fract(uT * mix(mix(0.85, 1.25, uFar), 0.55, sweep)), lit2, px, shade);
     // the rim answers on that side
     float beacon = exp(-sq(acos(clamp(dot(q / max(r, 1e-4), a), -1.0, 1.0)) / 0.20));
     col += mix(float3(1.0, 0.44, 0.12), float3(0.32, 0.60, 1.0) * 0.7, sweep) * beacon * (exp(-sq((r - RING) / 0.0036)) * 1.5 + exp(-abs(r - RING) / 0.020) * 0.42) * lit2 * (0.65 + 0.35 * sin(uT * mix(6.0, 3.0, sweep)));
   }
   // ---- found: four corners close in on the spot
-  if (uLock > 0.004) {
-    float ease = 1.0 - sq(1.0 - uLock), R2 = mix(0.235, 0.102, ease), arm = 0.036;
-    float2 c = abs(q) - R2; float d = min(seg(c, float2(0.0), float2(-arm, 0.0)), seg(c, float2(0.0), float2(0.0, -arm)));
-    float glint = 0.75 + 0.25 * sin(uT * 3.2);
-    col += bar(d, 0.0085, q.y < 0.0 ? 0.8 : 0.1, float3(1.0, 0.16, 0.06), 0.95 * glint * uLock, px) * smoothstep(0.0, 0.25, uLock);
-    shade = max(shade, smoothstep(0.022, 0.004, d) * 0.5 * uLock);
-  }
+  if (uLock > 0.004) col += corners(q, uLock, float3(1.0, 0.16, 0.06), 0.95 * (0.75 + 0.25 * sin(uT * 3.2)), px, shade);
   // the edge of the glass: a bright line inside, and the picture sinking into it
   float glass = exp(-max(RING - 0.004 - r, 0.0) / 0.006) * step(r, RING - 0.004);
   col += float3(0.75, 0.85, 1.0) * glass * (0.03 + 0.20 * sq(facing) + 0.10 * sq(max(-facing + 0.0, 0.0))) * uWake;
