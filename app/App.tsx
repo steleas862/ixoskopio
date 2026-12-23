@@ -41,7 +41,7 @@ const AHEAD = 8;
 const D = Math.PI / 180;
 
 /** Shown at the start and in the menu, so it is clear which build is on the phone. */
-const VERSION = 'MK-14';
+const VERSION = 'MK-15';
 /** Leak mode: seconds of zeroing. */
 const ZERO_S = 4;
 /** Teaching the microphones: seconds. */
