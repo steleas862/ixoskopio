@@ -8,8 +8,9 @@ import { useKeepAwake } from 'expo-keep-awake';
 import StereoDirection, { ScopePreview, type HissEvent, type Pose, type SpectrumEvent, type StartResult } from './modules/stereo-direction';
 import { BearingFusion, pickTarget, wrap180 } from './lib/fusion';
 import { feel, hearsUs, hush, prepareFeel, touch, tryFeel } from './lib/feel';
-import { Pilot, type Guide } from './lib/guide';
-import { LeakMap, Trend, heatOf, tickEvery } from './lib/leak';
+import { Finder, type Way } from './lib/finder';
+import { Trend, heatOf, tickEvery } from './lib/leak';
+import { limits, nextSense, readSense, senseName, type Sense } from './lib/sense';
 import { soundName } from './lib/sounds';
 import {
   Coverage, focalLength, headingOf, normalize, pickMain, place, roomToDevice, spotIsGood,
@@ -40,7 +41,7 @@ const AHEAD = 8;
 const D = Math.PI / 180;
 
 /** Shown at the start and in the menu, so it is clear which build is on the phone. */
-const VERSION = 'MK-12';
+const VERSION = 'MK-13';
 /** Leak mode: seconds of zeroing. */
 const ZERO_S = 4;
 /** Teaching the microphones: seconds. */
@@ -176,6 +177,9 @@ function Scope() {
   const [rec, setRec] = useState(0); // 0 off, 1 aim, 2 recording
   const [startsIn, setStartsIn] = useState(0); // counting down to a leak recording
   const [leakHigh, setLeakHigh] = useState(() => StereoDirection.getSetting('leakmic') !== 'off');
+  const [sense, setSense] = useState<Sense>(() => readSense(StereoDirection.getSetting('sense')));
+  const senseRef = useRef(sense);
+  senseRef.current = sense;
   const [leak, setLeak] = useState(0); // 0 off, 1 instructions, 2 measuring (zeroing first)
   const [probe, setProbe] = useState<{ title: string; text: string } | null>(null); // result card
   const [tools, setTools] = useState<number | null>(null); // the tools' own screen, and the tool it opens at
@@ -204,10 +208,10 @@ function Scope() {
   const spectrum = useRef<SpectrumEvent | null>(null);
   const coverage = useRef<{ map: Coverage; source: Vec } | null>(null);
   const recEnds = useRef(0);
-  const hiss = useRef<HissEvent | null>(null);
-  const leakMap = useRef(new LeakMap()).current;
-  const pilot = useRef(new Pilot()).current;
-  const guide = useRef<Guide>({ kind: 'none' });
+  const hiss = useRef<(HissEvent & { least: number; calmLeast: number }) | null>(null);
+  const finder = useRef(new Finder()).current;
+  const leakMap = finder.map;
+  const guide = useRef<Way>({ kind: 'none' });
   const turnNow = useRef<Turn>(NO_TURN);
   const pointer = useRef(makePointer()).current;
   const trend = useRef({ calc: new Trend(), now: 0 }).current;
@@ -291,7 +295,10 @@ function Scope() {
     const l = Math.hypot(x, y) || 1;
     x /= l;
     y /= l;
-    turnNow.current = { kind: g.kind, why: g.kind === 'go' ? g.why : undefined, x, y, far: o.off, cm: 100 * Math.hypot(...v) * Math.sin(Math.min(90, o.off) * D) };
+    const aside = 100 * Math.hypot(...v) * Math.sin(Math.min(90, o.off) * D);
+    turnNow.current = g.kind === 'far'
+      ? { kind: g.closer ? 'near' : 'go', why: 'far', x, y, far: o.off, cm: g.closer ? g.cm : aside }
+      : { kind: g.kind, why: g.kind === 'go' ? g.why : undefined, x, y, far: o.off, cm: aside };
     pointTo(pointer, turnNow.current);
   };
 
@@ -424,7 +431,8 @@ function Scope() {
           say('Σταμάτησε το μικρόφωνο, κάνε ξανά Μηδενισμό');
           return;
         }
-        hiss.current = e;
+        const limit = limits(senseRef.current, e.wander, e.calmWander);
+        hiss.current = { ...e, ...limit };
         if (e.zeroing > 0) return;
         const t = now();
         trend.now = trend.calc.add(t, e.over);
@@ -435,17 +443,17 @@ function Scope() {
         // from the gyroscope, are still good enough for an arrow. Only when it jumps is the map worth nothing.
         const hop = Math.hypot(e.px - lastPlace.current.x, e.py - lastPlace.current.y, e.pz - lastPlace.current.z);
         if (lastPlace.current.at && t - lastPlace.current.at < 400 && hop > 0.4) {
-          leakMap.clear();
-          pilot.reset();
+          finder.clear();
           guide.current = { kind: 'none' };
         }
         lastPlace.current = { x: e.px, y: e.py, z: e.pz, at: t };
         if (!hearsUs()) {
           const at: Vec = [e.px + e.fx * d, e.py + e.fy * d, e.pz + e.fz * d];
-          leakMap.add(at, e.over); // the quiet places count too: they tell which sides were checked
-          guide.current = pilot.next(leakMap, at, [e.fx, e.fy, e.fz], e.least, t);
+          // the quiet places count too: they tell which sides were checked, and how the hiss falls off
+          const there = e.over >= limit.least || e.calm >= limit.calmLeast;
+          guide.current = finder.next([e.px, e.py, e.pz], [e.fx, e.fy, e.fz], at, e.over, limit.least, e.wander / 1.65, there, t);
         }
-        const every = tickEvery(e.over, e.least);
+        const every = tickEvery(e.over, limit.least);
         if (every && !recording.current && t - lastTick.current >= every) {
           lastTick.current = t;
           touch('up');
@@ -552,8 +560,7 @@ function Scope() {
   const zeroNow = async () => {
     await micReady.current;
     if (!leakRef.current) return; // left meanwhile
-    leakMap.clear();
-    pilot.reset();
+    finder.clear();
     guide.current = { kind: 'none' };
     turnNow.current = NO_TURN;
     pointTo(pointer, null);
@@ -568,8 +575,7 @@ function Scope() {
     StereoDirection.hiss(0);
     closeMic();
     hiss.current = null;
-    leakMap.clear();
-    pilot.reset();
+    finder.clear();
     guide.current = { kind: 'none' };
     turnNow.current = NO_TURN;
     pointTo(pointer, null);
@@ -998,6 +1004,13 @@ function Scope() {
           startsIn={startsIn}
           left={ui.left}
           onZero={zeroNow}
+          sense={sense}
+          onSense={() => {
+            const to = nextSense(sense);
+            StereoDirection.setSetting('sense', String(to));
+            setSense(to);
+            say(to === 2 ? 'Ευαισθησία: μέγιστη, μόνο σε ησυχία' : `Ευαισθησία: ${senseName(to)}`);
+          }}
           onPhoto={takePhoto}
           onRecord={recordLeak}
           onEnd={() => {

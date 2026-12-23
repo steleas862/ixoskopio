@@ -53,8 +53,8 @@ export class LeakMap {
   }
 }
 
-/** 2 = among the loudest, 1 = close to it, 0 = weaker. */
-export const heatOf = (over: number, best: number): 0 | 1 | 2 => (over >= best - 2 ? 2 : over >= best - 6 ? 1 : 0);
+/** 2 = among the loudest, 1 = close to it, 0 = weaker. A faint leak has less between loud and quiet, so the steps shrink with it. */
+export const heatOf = (over: number, best: number): 0 | 1 | 2 => (over >= best - Math.min(2, 0.3 * best) ? 2 : over >= best - Math.min(6, 0.6 * best) ? 1 : 0);
 
 /** Is the hiss growing (+1), fading (−1) or steady (0)? Compares now with about a second ago. */
 export class Trend {
@@ -65,10 +65,11 @@ export class Trend {
     const old = this.past.filter((q) => t - q.t > 600);
     if (!old.length) return 0;
     const d = v - old.reduce((a, q) => a + q.v, 0) / old.length;
-    return d > 1.5 ? 1 : d < -1.5 ? -1 : 0;
+    const step = Math.max(0.35, Math.min(1.5, 0.3 * Math.max(v, 0)));
+    return d > step ? 1 : d < -step ? -1 : 0;
   }
 }
 
 /** Milliseconds between vibration ticks: faster when stronger, none below the limit. */
 export const tickEvery = (over: number, least: number): number | null =>
-  over < least ? null : Math.round(1000 - 650 * Math.min(1, (over - least) / 25));
+  over < least ? null : Math.round(1000 - 650 * Math.sqrt(Math.min(1, (over - least) / 25)));

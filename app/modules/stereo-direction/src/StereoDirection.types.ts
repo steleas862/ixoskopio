@@ -88,12 +88,12 @@ export type SpectrumEvent = {
 export type HissEvent = Pose & {
   /** Seconds of zeroing left, 0 when zeroed. */
   zeroing: number;
-  /** dB above zero, and the smallest value that means something here. */
+  /** dB above zero over the last 0.3 s, and what 90 % of the readings stayed below while zeroing. */
   over: number;
-  least: number;
+  wander: number;
   /** The same over the last 1.4 s: hears a fainter leak, but too slow to draw with. */
   calm: number;
-  calmLeast: number;
+  calmWander: number;
   /** The frequency that rose most, Hz. */
   topHz: number;
   /** The leak microphone stopped: the 4 channels took over and the zero is gone. Nothing else is filled in. */

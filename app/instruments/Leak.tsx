@@ -4,8 +4,9 @@ import { Canvas, Fill, Shader, Skia, useClock } from '@shopify/react-native-skia
 import Animated, { Easing, makeMutable, useAnimatedStyle, useDerivedValue, useSharedValue, withDelay, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 
 import { feel, hush, touch } from '../lib/feel';
+import { senseName, type Sense } from '../lib/sense';
 import { Card, CardText, CardTitle } from './Card';
-import { Aperture, Back, Dot, Key } from './Key';
+import { Aperture, Back, Bars, Dot, Key } from './Key';
 import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, PX, glide, useTilt } from './room';
 import { LENS } from './shader';
 
@@ -14,7 +15,8 @@ const effect = Skia.RuntimeEffect.Make(LENS)!;
 const FULL = 30;
 
 /** go: which way to turn, on the screen; far: degrees still to go; cm: along the surface. */
-export type Turn = { kind: 'none' | 'scan' | 'go' | 'here'; why?: 'back' | 'look'; x: number; y: number; far: number; cm: number };
+/** near: it is ahead, cm = how far. */
+export type Turn = { kind: 'none' | 'scan' | 'go' | 'near' | 'here'; why?: 'back' | 'look' | 'far'; x: number; y: number; far: number; cm: number };
 export type HissView = { zeroing: number; over: number; least: number;
   /** Too weak to draw, but there: heard over a second and a half. */
   faint: boolean; best: number; trend: number; turn: Turn };
@@ -32,12 +34,13 @@ export function pointTo(p: Pointer, t: Turn | null) {
     p.y.value = withSpring(t.y, swing);
     p.far.value = withSpring(Math.min(1, t.far / 40), swing);
   }
-  if (t?.kind !== 'here') glide(p.lock, 0, { duration: 260 });
+  if (t?.kind === 'near') glide(p.lock, 0.5, { duration: 420, easing: Easing.out(Easing.cubic) });
+  else if (t?.kind !== 'here') glide(p.lock, 0, { duration: 260 });
   else glide(p.lock, 1, { duration: 520, easing: Easing.out(Easing.back(1.4)) });
 }
 
 /** Leak mode: the instrument's ring as a lens over the camera. The coloured dots on the picture are drawn below it. */
-export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring, recording, startsIn, left, onZero, onPhoto, onRecord, onEnd }: {
+export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring, recording, startsIn, left, sense, onSense, onZero, onPhoto, onRecord, onEnd }: {
   width: number;
   height: number;
   /** Height of the crosshair on the screen. */
@@ -52,6 +55,9 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
   startsIn: number;
   /** Recording: seconds left. */
   left: number;
+  /** How little counts as something; the key at the top changes it. */
+  sense: Sense;
+  onSense: () => void;
   onZero: () => void;
   onPhoto: () => void;
   /** label: what is being recorded, for the file's name. */
@@ -76,6 +82,7 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
   const faint = !!hiss && !zeroing && !heard && hiss.faint;
   const turn = hiss && !zeroing ? hiss.turn : null;
   const here = turn?.kind === 'here';
+  const pointed = heard || turn?.kind === 'near' || turn?.kind === 'go';
 
   useEffect(() => {
     wake.value = withTiming(1, { duration: 700, easing: Easing.out(Easing.cubic) });
@@ -101,7 +108,7 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
 
   useEffect(() => {
     if (!hiss || zeroing) return;
-    const v = heard ? 0.14 + 0.86 * Math.min(1, hiss.over / FULL) : 0.09 * Math.max(0, hiss.over / Math.max(1, hiss.least)) ** 2;
+    const v = heard ? 0.12 + 0.88 * Math.sqrt(Math.min(1, hiss.over / FULL)) : 0.09 * Math.max(0, hiss.over / hiss.least) ** 2;
     level.value = withSpring(v, { damping: 20, stiffness: 170 });
     glide(peak, here ? 1 : 0, { duration: 160 });
   }, [hiss, heard, here, zeroing, level, peak]);
@@ -117,7 +124,7 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
   }, [here, click]);
   // how long nothing has been heard, seconds
   const quietSince = useRef(0);
-  if (!measuring || zeroing || heard || faint || (hiss && hiss.best > hiss.least)) quietSince.current = 0;
+  if (!measuring || zeroing || heard || faint || (hiss && hiss.best > 1.6 * hiss.least)) quietSince.current = 0;
   else if (!quietSince.current) quietSince.current = Date.now();
   const quietFor = quietSince.current ? (Date.now() - quietSince.current) / 1000 : 0;
 
@@ -161,8 +168,12 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
         ? ['Κράτα το ακίνητο', 'Ακούω τον θόρυβο του χώρου.']
         : here
           ? ['Εδώ είναι', 'Βάλε σαπουνάδα εδώ για να σιγουρευτείς.']
+          : turn?.kind === 'near'
+            ? ['Πλησίασε', `Είναι μπροστά σου, περίπου ${Math.max(5, Math.round(turn.cm / 5) * 5)} cm.`]
           : word
-            ? turn!.why === 'back'
+            ? turn!.why === 'far'
+              ? [`Πήγαινε ${word}`, 'Από εκεί έρχεται.']
+            : turn!.why === 'back'
               ? [`Γύρνα ${word}`, turn!.cm >= 3 ? `Το δυνατό σημείο είναι ${Math.round(turn!.cm)} cm ${word}.` : 'Σχεδόν εκεί.']
               : hiss!.trend > 0
                 ? [`Συνέχισε ${word}`, 'Δυναμώνει.']
@@ -170,11 +181,11 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
             : heard
               ? ['Ακούγεται σφύριγμα', 'Πέρνα αργά γύρω από εδώ.']
               : faint
-                ? ['Κάτι ακούγεται αχνά', 'Πλησίασε αργά, είναι κάπου κοντά.']
+                ? ['Κάτι ακούγεται αχνά', 'Κούνα το αργά στο πλάι και πάνω-κάτω.']
               : quietFor > 12
                 ? ['Δεν ακούω σφύριγμα', 'Μήπως έπαιζε ήδη στον μηδενισμό; Ξανακάν\' τον.']
-                : ['Ψάξε αργά', 'Πάνω από τη σωλήνα, 5-10 cm μακριά.'];
-  const color = here ? ALARM : heard ? AMBER : FAINT;
+                : ['Ψάξε αργά', 'Πέρνα το κινητό μπροστά από τις σωλήνες, 10-20 cm μακριά.'];
+  const color = here ? ALARM : pointed || faint ? AMBER : FAINT;
   const words = cy + unit * 0.5 + 8;
   const small = H < 760;
   const side = small ? 48 : 60;
@@ -189,19 +200,22 @@ export function Leak({ width: W, height: H, cy, zeroS, hiss, pointer, measuring,
 
       <Animated.View style={[s.top, style]}>
         <Key icon={<Back />} accessibilityLabel="Τέλος" onPress={onEnd} tilt={tilt} width={46} height={46} radius={23} />
-        <Text style={s.topText}>ΔΙΑΡΡΟΗ</Text>
-        <View style={{ width: 46 }} />
+        <View style={{ alignItems: 'center', gap: 3 }}>
+          <Text style={s.topText}>ΔΙΑΡΡΟΗ</Text>
+          <Text style={s.topSmall}>Ευαισθησία: {senseName(sense)}</Text>
+        </View>
+        <Key icon={<Bars on={sense + 1} />} accessibilityLabel={`Ευαισθησία: ${senseName(sense)}`} onPress={onSense} tilt={tilt} width={46} height={46} radius={23} />
       </Animated.View>
 
       <Animated.View style={[s.panel, { top: words, bottom: small ? 14 : 34 }, style]} pointerEvents="box-none">
         <View style={{ alignItems: 'center' }} pointerEvents="none">
           {measuring && (
             <View style={s.numberRow}>
-              <Text style={[s.number, small && { fontSize: 44, lineHeight: 48 }, { color: heard || zeroing ? CREAM : FAINT }]}>
-                {zeroing ? Math.max(1, Math.ceil(hiss?.zeroing || zeroS)) : `+${Math.max(0, Math.round(hiss!.over))}`}
+              <Text style={[s.number, small && { fontSize: 44, lineHeight: 48 }, { color: pointed || faint || zeroing ? CREAM : FAINT }]}>
+                {zeroing ? Math.max(1, Math.ceil(hiss?.zeroing || zeroS)) : `+${dB(hiss!.over)}`}
               </Text>
               <Text style={[s.unit, { color }]}>{zeroing ? 's' : 'dB'}</Text>
-              {!zeroing && hiss!.best > hiss!.least && <Text style={s.best}>μέγιστο +{Math.round(hiss!.best)}</Text>}
+              {!zeroing && hiss!.best > hiss!.least && <Text style={s.best}>μέγιστο +{dB(hiss!.best)}</Text>}
             </View>
           )}
           <Text style={[s.title, { color: here ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{title}</Text>
@@ -271,6 +285,9 @@ const SOURCES = [
 ];
 const DISTANCES = ['5 cm', '30 cm', '1 m'];
 
+/** One decimal while it is small: that is where it matters. */
+const dB = (v: number) => (v < 9.95 ? Math.max(0, v).toFixed(1).replace('.', ',') : String(Math.round(v)));
+
 function wordOf(t: Turn) {
   return Math.abs(t.x) >= Math.abs(t.y) ? (t.x > 0 ? 'δεξιά' : 'αριστερά') : t.y > 0 ? 'κάτω' : 'πάνω';
 }
@@ -279,6 +296,7 @@ const s = StyleSheet.create({
   askBack: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' },
   row: { flexDirection: 'row', gap: 10 },
   top: { position: 'absolute', top: 58, left: 20, right: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  topSmall: { fontFamily: FONT, fontSize: 11.5, color: FAINT },
   topText: { fontFamily: FONT, fontSize: 13, fontWeight: '600', letterSpacing: 3.2, color: DIM },
   panel: { position: 'absolute', left: 20, right: 20, justifyContent: 'space-between' },
   numberRow: { flexDirection: 'row', alignItems: 'baseline', gap: 5 },

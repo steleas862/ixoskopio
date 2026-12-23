@@ -606,9 +606,9 @@ public class StereoDirectionModule: Module {
     payload["zeroing"] = Double(max(0, ix_hiss_zeroing(meter)))
     let known = ix_hiss_read(meter, &hissBuf) == 1
     payload["over"] = known ? Double(hissBuf[0]) : 0
-    payload["least"] = known ? Double(hissBuf[1]) : 0
+    payload["wander"] = known ? Double(hissBuf[1]) : 0
     payload["calm"] = known ? Double(hissBuf[2]) : 0
-    payload["calmLeast"] = known ? Double(hissBuf[3]) : 0
+    payload["calmWander"] = known ? Double(hissBuf[3]) : 0
     payload["topHz"] = known ? Double(hissBuf[4]) : 0
     if let d = CaptureHub.shared.distance(x: 0, y: 0, z: -1) { payload["ahead"] = d }
     DispatchQueue.main.async { [weak self] in self?.sendEvent("onHiss", payload) }

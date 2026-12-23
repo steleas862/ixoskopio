@@ -115,6 +115,16 @@ export function Dot({ color, size = 15 }: { color: string; size?: number }) {
     </View>
   );
 }
+/** Three rising bars, `on` of them lit. */
+export function Bars({ on }: { on: number }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 3 }}>
+      {[7, 11, 15].map((h, i) => (
+        <View key={h} style={{ width: 3.4, height: h, borderRadius: 1.2, backgroundColor: i < on ? '#ffa64a' : 'rgba(255,255,255,0.22)' }} />
+      ))}
+    </View>
+  );
+}
 export function Lines({ color = CREAM }: { color?: string }) {
   return (
     <View style={{ gap: 4.5 }}>

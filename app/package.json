@@ -29,8 +29,9 @@
     "test:leak": "node --experimental-transform-types --no-warnings tests/leak.test.ts",
     "test:shaders": "node --experimental-transform-types --no-warnings tests/shaders.test.mjs",
     "test:guide": "node --experimental-transform-types --no-warnings tests/guide.test.ts",
+    "test:finder": "node --experimental-transform-types --no-warnings tests/finder.test.ts",
     "test:magnet": "node --experimental-transform-types --no-warnings tests/magnet.test.ts",
-    "test": "npm run -s test:fusion && npm run -s test:spatial && npm run -s test:leak && npm run -s test:guide && npm run -s test:magnet && npm run -s test:shaders",
+    "test": "npm run -s test:fusion && npm run -s test:spatial && npm run -s test:leak && npm run -s test:guide && npm run -s test:finder && npm run -s test:magnet && npm run -s test:shaders",
     "simulate": "python3 research/simulate.py"
   },
   "private": true

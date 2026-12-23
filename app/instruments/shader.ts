@@ -271,7 +271,7 @@ ${RING}
     col += mix(float3(1.0, 0.44, 0.12), float3(0.32, 0.60, 1.0) * 0.7, sweep) * beacon * (exp(-sq((r - RING) / 0.0036)) * 1.5 + exp(-abs(r - RING) / 0.020) * 0.42) * lit2 * (0.65 + 0.35 * sin(uT * mix(6.0, 3.0, sweep)));
   }
   // ---- found: four corners close in on the spot
-  if (uLock > 0.004) col += corners(q, uLock, float3(1.0, 0.16, 0.06), 0.95 * (0.75 + 0.25 * sin(uT * 3.2)), px, shade);
+  if (uLock > 0.004) col += corners(q, uLock, mix(float3(1.0, 0.44, 0.10), float3(1.0, 0.16, 0.06), uPeak), 0.95 * (0.75 + 0.25 * sin(uT * 3.2)), px, shade);
   // the edge of the glass: a bright line inside, and the picture sinking into it
   float glass = exp(-max(RING - 0.004 - r, 0.0) / 0.006) * step(r, RING - 0.004);
   col += float3(0.75, 0.85, 1.0) * glass * (0.03 + 0.20 * sq(facing) + 0.10 * sq(max(-facing + 0.0, 0.0))) * uWake;
