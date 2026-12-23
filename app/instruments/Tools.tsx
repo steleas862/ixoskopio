@@ -11,7 +11,7 @@ import { Card, CardText, CardTitle } from './Card';
 import { Aperture, Back, Cross, Dot, Key, Touch } from './Key';
 import { Lamp } from './Lamp';
 import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, ICE, glide, useTilt } from './room';
-import { SPOTS, TouchEdge, readSpot, type Spot } from './TouchEdge';
+import { SPOTS, TouchSpot, USUAL, readSpot, type Spot } from './TouchSpot';
 
 const TOOLS: { id: Kind; name: string; title: string; text: string }[] = [
   { id: 'leak', name: 'ΔΙΑΡΡΟΗ', title: 'Διαρροή', text: 'Ακούει το σφύριγμα που δεν ακούς και βάφει την εικόνα εκεί που δυναμώνει.' },
@@ -43,9 +43,9 @@ export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved
   const shownNow = useRef(shown);
   shownNow.current = shown;
   const [open, setOpen] = useState<'valve' | 'relay' | null>(null);
-  /** Which part of the phone's top edge feels most; null until it was tried. */
-  const [spot, setSpot] = useState<Spot>(() => readSpot(StereoDirection.getSetting('spot')));
-  const [edge, setEdge] = useState<{ spot: Spot; on: boolean }>({ spot, on: true });
+  /** Which part of the phone's back feels most; null while it was never tried on this phone. */
+  const [spot, setSpot] = useState<Spot | null>(() => readSpot(StereoDirection.getSetting('back')));
+  const [mark, setMark] = useState<{ spot: Spot; on: boolean }>({ spot: spot ?? USUAL, on: false });
   const [asking, setAsking] = useState(false); // the card about finding it
   const pictures = useAllPictures();
   const tilt = useTilt();
@@ -146,7 +146,7 @@ export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved
         <Key icon={open ? <Back /> : <Cross />} accessibilityLabel={open ? 'Πίσω' : 'Κλείσιμο'} onPress={open ? leave : onClose} tilt={tilt} width={46} height={46} radius={23} />
         <View style={{ alignItems: 'center', gap: 3, flex: 1 }}>
           <Text style={s.topText}>{open ? tool.name : 'ΕΡΓΑΛΕΙΑ'}</Text>
-          {open && <Text style={s.topSmall}>{open === 'valve' ? (spot === null ? '↑ Αυτή η άκρη στο πηνίο' : `↑ ${SPOTS[spot]} στο πηνίο`) : '↑ Αυτή η άκρη προς το πηνίο, 1-2 cm'}</Text>}
+          {open && <Text style={s.topSmall}>{open === 'valve' ? `Η πλάτη, ${SPOTS[spot ?? USUAL]}, στο πηνίο` : `Η πλάτη, ${SPOTS[spot ?? USUAL]}, 2-3 cm από το πηνίο`}</Text>}
         </View>
         {open === 'valve' ? (
           <Key icon={<Touch />} accessibilityLabel="Βρες το σημείο" onPress={() => setAsking(true)} tilt={tilt} width={46} height={46} radius={23} />
@@ -171,19 +171,19 @@ export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved
       {open && (
         <Readings
           key={open} tool={open} gauge={g} tilt={tilt} top={middle - 44} width={W} height={H} say={say} onSaved={onSaved}
-          spot={spot} onEdge={setEdge} asking={asking} onAsked={() => setAsking(false)}
+          spot={spot} onMark={setMark} asking={asking} onAsked={() => setAsking(false)}
           onSpot={(to) => {
-            StereoDirection.setSetting('spot', to === null ? null : String(to));
+            StereoDirection.setSetting('back', to === null ? null : String(to));
             setSpot(to);
           }}
         />
       )}
-      {open && <TouchEdge width={W} spot={open === 'relay' ? null : edge.spot} on={edge.on} />}
+      {open && <TouchSpot width={W} height={H} spot={mark.spot} on={mark.on} label={open === 'relay' ? 'ΑΠΟ ΠΙΣΩ, 2-3 cm' : 'ΑΠΟ ΠΙΣΩ ΤΟ ΠΗΝΙΟ'} />}
     </View>
   );
 }
 
-function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved, spot, onEdge, asking, onAsked, onSpot }: {
+function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved, spot, onMark, asking, onAsked, onSpot }: {
   tool: 'valve' | 'relay';
   gauge: ReturnType<typeof makeGauge>;
   tilt: ReturnType<typeof useTilt>;
@@ -192,12 +192,12 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
   height: number;
   say: (t: string) => void;
   onSaved: (name: string) => void;
-  spot: Spot;
-  /** What to light on the phone's top edge. */
-  onEdge: (e: { spot: Spot; on: boolean }) => void;
+  spot: Spot | null;
+  /** Which point of the back to light. */
+  onMark: (e: { spot: Spot; on: boolean }) => void;
   asking: boolean;
   onAsked: () => void;
-  onSpot: (s: Spot) => void;
+  onSpot: (s: Spot | null) => void;
 }) {
   const judge = useMemo(() => new Judge(tool), [tool]);
   const [v, setV] = useState<MagnetView>(() => judge.add({ ac: 0, dc: 0, limitAc: 0, limitDc: 0, state: 0, switches: 0, last: 0, click: -1, flow: 999, since: 0, zeroing: -1 }));
@@ -275,7 +275,7 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
     return () => sub.remove();
   }, [g, judge, shown, tool]);
 
-  /** Three places of the top edge, one after the other, on a coil that is on: the strongest is where the sensor sits. */
+  /** Three places up the back, one after the other, on a coil that is on: the strongest is where the sensor sits. */
   const search = (e: MagnetEvent) => {
     const q = finding.current!;
     const t = (Date.now() - q.from) / 1000;
@@ -290,10 +290,10 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
       if (top1 < 2) say('Δεν βρήκα πεδίο. Είναι σίγουρα αναμμένη;');
       else if (top1 < 1.25 * second) {
         onSpot(null);
-        say('Όλη η άκρη πιάνει περίπου το ίδιο');
+        say('Και τα τρία πιάνουν περίπου το ίδιο');
       } else {
         onSpot(order[0] as Spot);
-        say(`Το σημείο: ${SPOTS[order[0]]}, ${Math.round(top1)} μT έναντι ${Math.round(second)}`);
+        say(`Το σημείο: πλάτη, ${SPOTS[order[0]]}. ${Math.round(top1)} μT έναντι ${Math.round(second)}`);
       }
       feel(top1 < 2 ? 'stuck' : 'good');
       return;
@@ -311,11 +311,11 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
   };
   useEffect(() => () => void (finding.current = null), []);
 
-  // which edge to light: the one being tried, else the known one while the phone still has to be placed
+  // which point to light: the one being tried, else the known one while the phone still has to be placed
   const place = v.phase === 'none' || v.phase === 'iron' || v.phase === 'weak' || v.phase === 'far';
-  const litSpot: Spot = find ? find.at : spot;
+  const litSpot: Spot = find ? find.at : (spot ?? USUAL);
   useEffect(() => {
-    onEdge({ spot: litSpot, on: !!find || place });
+    onMark({ spot: litSpot, on: !!find || place });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [litSpot, place, !!find]);
 
@@ -401,7 +401,7 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
             )}
           </View>
         )}
-        <Text style={[s.title, { color: v.warn ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{find ? (find.moving ? `Ακούμπα ${SPOTS[find.at]}` : 'Κράτα το εκεί') : v.title}</Text>
+        <Text style={[s.title, { color: v.warn ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{find ? (find.moving ? `Ακούμπα την πλάτη, ${SPOTS[find.at]}` : 'Κράτα το εκεί') : v.title}</Text>
         <Text style={[s.text, { minHeight: 42 }]}>
           {find ? 'Το σημείο που φωτίζει, στο ίδιο μέρος του πηνίου κάθε φορά.' : v.memo && v.phase === 'none' ? `Πριν λίγο: ${v.memo.toLowerCase()}. ${v.text}` : v.text}
         </Text>
@@ -438,9 +438,9 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
           <Card style={{ marginHorizontal: 16, marginBottom: small ? 14 : 30 }}>
             {asking ? (
               <>
-                <CardTitle>Ποιο σημείο του κινητού πιάνει;</CardTitle>
-                <CardText>Δεν ξέρω πού έχει τον αισθητήρα το δικό σου iPhone. Θα το βρούμε μία φορά, με μια μαγνητική που έχει ρεύμα.</CardText>
-                <CardText>Θα φωτίσουν τρία σημεία της πάνω άκρης, 6 δευτερόλεπτα το καθένα. Ακούμπα το φωτισμένο στο ίδιο μέρος του πηνίου, μόνο στο πλαστικό.</CardText>
+                <CardTitle>Ποιο σημείο της πλάτης πιάνει;</CardTitle>
+                <CardText>Στο iPhone 18 Pro φαίνεται να είναι στη μέση. Σε άλλο κινητό, ή για σιγουριά, έλεγξέ το μία φορά με μια μαγνητική που έχει ρεύμα.</CardText>
+                <CardText>Θα φωτίσουν τρία σημεία, 6 δευτερόλεπτα το καθένα. Βάλε κάθε φορά το φωτισμένο, από την πλάτη, στο ίδιο μέρος του πηνίου. Μόνο στο πλαστικό.</CardText>
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   <Key
                     label="ΞΕΚΙΝΑ" tilt={tilt} width={(W - 72 - 10) * 0.62} height={54} look="copper"
@@ -478,7 +478,7 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
                     label="ΕΓΓΡΑΦΗ" tilt={tilt} width={(W - 72 - 10) * 0.62} height={54} look="copper"
                     onPress={() => {
                       setAsk(false);
-                      record(`${tool}-${STATES[what].id}${tool === 'valve' && spot !== null ? `-${['left', 'middle', 'right'][spot]}` : ''}`);
+                      record(`${tool}-${STATES[what].id}${tool === 'valve' && spot !== null ? `-${['top', 'middle', 'bottom'][spot]}` : ''}`);
                     }}
                   />
                   <Key label="ΑΚΥΡΟ" onPress={() => setAsk(false)} tilt={tilt} width={(W - 72 - 10) * 0.38} height={54} />

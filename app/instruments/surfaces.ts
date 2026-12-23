@@ -153,20 +153,25 @@ half4 main(float2 xy) {
   return half4(half3(clamp(o, 0.0, 1.0)), 1.0);
 }`;
 
-/** The top edge of the phone lit up: this side goes to the coil. */
-export const EDGE = STUDIO + `
-uniform float2 uSize; uniform float uCorner; uniform float uFrom; uniform float uTo; uniform float uOn; uniform float uTime;
+/** A target of light: behind this point of the screen the coil should be. Rings close in on it. */
+export const TARGET = STUDIO + `
+uniform float2 uSize; uniform float uR; uniform float uOn; uniform float uTime;
+float line1(float r, float at, float w) { return exp(-sq((r - at) / w)); }
 half4 main(float2 xy) {
-  // distance to the outline of the screen, rounded at the corners
-  float2 c = float2(clamp(xy.x, uCorner, uSize.x - uCorner), uCorner);
-  float d = xy.y > uCorner ? min(xy.x, uSize.x - xy.x) : (xy.x > uCorner && xy.x < uSize.x - uCorner ? xy.y : uCorner - length(xy - c));
-  float side = smoothstep(uFrom - 26.0, uFrom + 26.0, xy.x) * smoothstep(uTo + 26.0, uTo - 26.0, xy.x) * smoothstep(uSize.y, uSize.y * 0.45, xy.y);
-  float beat = 0.72 + 0.28 * sin(uTime * 3.4);
-  float line = exp(-sq((d - 3.4) / 1.5)), glow = exp(-max(d - 3.0, 0.0) / 9.0), far = exp(-max(d, 0.0) / 30.0);
-  // the light runs outwards, towards the coil
-  float run = 0.6 + 0.4 * sin(d * 0.30 + uTime * 5.0);
-  float3 col = float3(1.0, 0.42, 0.09) * (line * 2.4 + glow * 0.95 * run + far * 0.22) + float3(1.0, 0.80, 0.55) * line * 0.9;
-  col *= side * uOn * beat;
-  float a = clamp(max(col.r, max(col.g, col.b)) * 1.3, 0.0, 1.0);
-  return half4(half3(clamp(finish(col, xy) * a, 0.0, 1.0)), half(a));
+  float2 p = xy - uSize * 0.5; float r = length(p) + uTilt.x * 0.0;
+  float a = atan(p.y, p.x), beat = 0.80 + 0.20 * sin(uTime * 3.4);
+  float3 amber = float3(1.0, 0.42, 0.09), hot = float3(1.0, 0.82, 0.58);
+  float3 col = amber * (line1(r, uR, 1.5) * 1.7 + exp(-abs(r - uR) / 7.0) * 0.42) + hot * line1(r, uR, 1.0) * 0.8;
+  for (int i = 0; i < 2; i++) {
+    float k = fract(uTime * 0.55 + float(i) * 0.5), at = mix(uR * 2.3, uR, 1.0 - (1.0 - k) * (1.0 - k));
+    col += amber * line1(r, at, 1.5 + 1.5 * (1.0 - k)) * k * 0.8;
+  }
+  // cross hairs outside the ring, a point in the middle
+  float arm = smoothstep(0.045, 0.02, abs(fract(a / 1.5707963 + 0.5) - 0.5) * r / uR) * smoothstep(uR + 3.0, uR + 6.0, r) * smoothstep(uR + 17.0, uR + 13.0, r);
+  col += hot * arm * 0.9 + hot * smoothstep(4.6, 3.2, r) * 1.3 + amber * exp(-r / 8.0) * 0.5;
+  col *= uOn * beat;
+  // dims what is behind it, so that it reads on bright copper too
+  float shade = 0.52 * uOn * smoothstep(uR * 1.5, uR * 0.9, r);
+  float light = clamp(max(col.r, max(col.g, col.b)) * 1.3, 0.0, 1.0);
+  return half4(half3(clamp(finish(col, xy) * light, 0.0, 1.0)), half(max(light, shade) + uPx * 0.0));
 }`;

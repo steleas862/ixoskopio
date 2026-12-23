@@ -137,7 +137,7 @@ export class Judge {
       phase,
       ...this.words(phase, steady),
       word: !known ? null : !live ? 'κανένα' : strong ? 'δυνατό' : 'αδύναμο',
-      small: !known ? '' : live ? `${uT(steady ? e.dc : e.ac)}${steady ? ' σταθερό' : ''}` : phase === 'iron' ? `σταθερό ${uT(e.dc)}, όχι από ρεύμα` : uT(e.ac),
+      small: !known ? '' : live ? `${uT(steady ? e.dc : e.ac)}${steady ? ' σταθερό' : ''}` : phase === 'iron' ? `σταθερό ${uT(e.dc)}, μάλλον όχι από ρεύμα` : uT(e.ac),
       memo: phase === 'none' || phase === 'iron' || phase === 'off' ? this.memo : null,
       lamps: {
         field: !live ? 0 : phase === 'weak' ? 2 : 1,
@@ -183,8 +183,8 @@ export class Judge {
         return { title: 'Κράτα το ακίνητο', text: 'Μετράω το πεδίο του χώρου.' };
       case 'none':
         return valve
-          ? { title: 'Δεν βλέπω πεδίο', text: 'Ακούμπησε τη φωτισμένη άκρη στο πλαστικό του πηνίου, όχι στα φις.' }
-          : { title: 'Δεν βλέπω πεδίο', text: 'Φέρε τη φωτισμένη άκρη 1-2 cm από το πηνίο, χωρίς να ακουμπήσει.' };
+          ? { title: 'Δεν βλέπω πεδίο', text: 'Βάλε την πλάτη του κινητού στο πλαστικό του πηνίου, εκεί που φωτίζει. Όχι στα φις.' }
+          : { title: 'Δεν βλέπω πεδίο', text: 'Φέρε την πλάτη του κινητού 2-3 cm από το πηνίο, εκεί που φωτίζει. Χωρίς να ακουμπήσει.' };
       case 'iron':
         return { title: 'Μόνο σταθερό πεδίο', text: 'Μάλλον λαμαρίνα ή συμπιεστής. Αν το πηνίο είναι DC, άναψέ το με το κινητό ακίνητο εκεί.' };
       case 'weak':
