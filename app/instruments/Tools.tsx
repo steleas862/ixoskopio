@@ -178,7 +178,7 @@ export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved
           }}
         />
       )}
-      {open && <TouchSpot width={W} height={H} spot={mark.spot} on={mark.on} label={open === 'relay' ? 'ΑΠΟ ΠΙΣΩ, 2-3 cm' : 'ΑΠΟ ΠΙΣΩ ΤΟ ΠΗΝΙΟ'} />}
+      {open && <TouchSpot width={W} height={H} spot={mark.spot} on={mark.on} />}
     </View>
   );
 }
@@ -403,7 +403,7 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
         )}
         <Text style={[s.title, { color: v.warn ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{find ? (find.moving ? `Ακούμπα την πλάτη, ${SPOTS[find.at]}` : 'Κράτα το εκεί') : v.title}</Text>
         <Text style={[s.text, { minHeight: 42 }]}>
-          {find ? 'Το σημείο που φωτίζει, στο ίδιο μέρος του πηνίου κάθε φορά.' : v.memo && v.phase === 'none' ? `Πριν λίγο: ${v.memo.toLowerCase()}. ${v.text}` : v.text}
+          {find ? 'Στο ύψος που φωτίζουν οι άκρες, στο ίδιο μέρος του πηνίου κάθε φορά.' : v.memo && v.phase === 'none' ? `Πριν λίγο: ${v.memo.toLowerCase()}. ${v.text}` : v.text}
         </Text>
       </View>
 
@@ -440,7 +440,7 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
               <>
                 <CardTitle>Ποιο σημείο της πλάτης πιάνει;</CardTitle>
                 <CardText>Στο iPhone 18 Pro φαίνεται να είναι στη μέση. Σε άλλο κινητό, ή για σιγουριά, έλεγξέ το μία φορά με μια μαγνητική που έχει ρεύμα.</CardText>
-                <CardText>Θα φωτίσουν τρία σημεία, 6 δευτερόλεπτα το καθένα. Βάλε κάθε φορά το φωτισμένο, από την πλάτη, στο ίδιο μέρος του πηνίου. Μόνο στο πλαστικό.</CardText>
+                <CardText>Θα φωτίσουν τρία σημεία, 6 δευτερόλεπτα το καθένα. Βάλε κάθε φορά την πλάτη, στο ύψος που φωτίζει, στο ίδιο μέρος του πηνίου. Μόνο στο πλαστικό.</CardText>
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   <Key
                     label="ΞΕΚΙΝΑ" tilt={tilt} width={(W - 72 - 10) * 0.62} height={54} look="copper"
