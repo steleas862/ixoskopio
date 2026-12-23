@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Judge, levelOf, type Reading } from '../lib/magnet.ts';
 
-const base: Reading = { ac: 0.5, dc: 1, limitAc: 3, limitDc: 35, state: 0, switches: 0, last: 0, click: -1, flow: 999, since: 0, zeroing: 0 };
+const base: Reading = { ac: 0.5, dc: 1, limitAc: 1.5, limitDc: 35, state: 0, switches: 0, last: 0, click: -1, flow: 999, since: 0, zeroing: 0 };
 const on = { ac: 60, state: 1 as const, switches: 1, last: 1 as const };
 const go = (tool: 'valve' | 'relay', steps: Partial<Reading>[]) => {
   const j = new Judge(tool);
@@ -41,7 +41,7 @@ r = go('relay', [on, { ...on, click: 25 }]);
 assert.deepEqual([r[1].phase, r[1].move, r[1].flow, r[1].lamps.flow], ['works', true, false, 0]);
 assert.equal(go('relay', [on, { ...on, click: 1 }])[1].phase, 'stuck');
 // DC coil
-v = go('relay', [{ dc: 120, state: 2, switches: 1, last: 1, click: 22 }])[0];
+v = go('relay', [{ dc: 120, state: 3, switches: 1, last: 1, click: 22 }])[0];
 assert.ok(v.steady && v.field === 120 && v.phase === 'works');
 
 // switched off, then forgotten; the finding stays as a note
@@ -60,6 +60,39 @@ assert.equal(r[2].memo, 'Μάλλον δουλεύει');
 // a new zero starts over
 r = go('valve', [on, { ...on, click: 2, flow: 0 }, { zeroing: 3 }, {}]);
 assert.deepEqual([r[3].phase, r[3].memo], ['none', null]);
+
+// 23/12/2026, a real valve: "click! 136 dB" out of digital silence. Now the meter says "not heard" and so does the screen.
+r = go('valve', [on, { ...on, click: -2, flow: 998 }]);
+assert.deepEqual([r[1].phase, r[1].title, r[1].move, r[1].flow, r[1].warn, r[1].clickDb, r[1].flowDb], ['deaf', 'Δεν άκουσα, ξανά', false, false, false, null, null]);
+assert.deepEqual(r[1].lamps, { field: 1, click: 0, flow: 0 });
+assert.equal(go('relay', [on, { ...on, click: -2 }])[1].phase, 'deaf');
+// click missed but the flow changed; click heard but not the flow; no click and no flow heard: no blame on the valve
+assert.equal(go('valve', [on, { ...on, click: -2, flow: 6 }])[1].phase, 'flowonly');
+r = go('valve', [on, { ...on, click: 25, flow: 998 }]);
+assert.deepEqual([r[1].phase, r[1].move, r[1].flow], ['half', true, false]);
+assert.equal(go('valve', [on, { ...on, click: 2, flow: 998 }])[1].phase, 'deaf');
+r = go('valve', [on, { switches: 2, last: -1, click: -2, flow: 998, since: 1 }]);
+assert.match(r[1].text, /ξανά/);
+
+// steady field of 34-51 µT, limit 35: sheet metal or a compressor. Nothing on the screen may look like a success.
+for (const tool of ['valve', 'relay'] as const)
+  for (const dc of [36, 42, 51, 120]) {
+    v = go(tool, [{}, { dc, state: 2 }])[1];
+    assert.deepEqual([v.phase, v.live, v.word, v.move, v.flow, v.lamps.field], ['iron', false, 'κανένα', false, false, 0], `${tool} ${dc}`);
+    assert.ok(v.level <= 0.1);
+    assert.match(v.small, /όχι από ρεύμα/);
+  }
+
+// the word: 5 µT, as on the real valve, is weak and not called the coil's field
+v = go('valve', [{}, { ac: 5, state: 1 }])[1];
+assert.deepEqual([v.phase, v.word, v.small, v.lamps.field], ['weak', 'αδύναμο', '5,0 μT', 2]);
+v = go('valve', [{}, { ac: 62, state: 1 }])[1];
+assert.deepEqual([v.phase, v.word, v.small, v.lamps.field], ['field', 'δυνατό', '62 μT', 1]);
+v = go('valve', [{}])[0];
+assert.equal(v.word, 'κανένα');
+// weak field, switch seen, no click: too far away to call it stuck
+v = go('valve', [{ ...on, ac: 5, click: 2, flow: 0 }])[0];
+assert.deepEqual([v.phase, v.warn], ['far', false]);
 
 // the ring grows with the field and never leaves 0…1
 let prev = -1;

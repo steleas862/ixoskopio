@@ -7,18 +7,25 @@ import { feel, hush } from '../lib/feel';
 import { Judge, type MagnetView, type Phase } from '../lib/magnet';
 import { Dial } from './Dial';
 import { Instrument, makeGauge, useAllPictures, type Kind } from './Instrument';
-import { Aperture, Back, Cross, Dot, Key } from './Key';
+import { Card, CardText, CardTitle } from './Card';
+import { Aperture, Back, Cross, Dot, Key, Touch } from './Key';
 import { Lamp } from './Lamp';
 import { ALARM, AMBER, CREAM, DIM, FAINT, FONT, ICE, glide, useTilt } from './room';
+import { SPOTS, TouchEdge, readSpot, type Spot } from './TouchEdge';
 
 const TOOLS: { id: Kind; name: string; title: string; text: string }[] = [
   { id: 'leak', name: 'ΔΙΑΡΡΟΗ', title: 'Διαρροή', text: 'Ακούει το σφύριγμα που δεν ακούς και βάφει την εικόνα εκεί που δυναμώνει.' },
   { id: 'valve', name: 'ΜΑΓΝΗΤΙΚΗ', title: 'Μαγνητική', text: 'Πεδίο, κλικ και ροή μαζί. Στα split είναι της τετράοδης, με ρεύμα συνήθως στη θέρμανση.' },
-  { id: 'relay', name: 'ΡΕΛΕ', title: 'Ρελέ ισχύος', text: 'Πεδίο και κλικ μαζί: όπλισε ή όχι.' },
+  { id: 'relay', name: 'ΡΕΛΕ', title: 'Ρελέ ισχύος', text: 'Πεδίο και κλικ μαζί: όπλισε ή όχι. Πλησίασε, μην ακουμπάς: έχει 230 V.' },
 ];
 /** Seconds of zeroing. */
 const ZERO_S = 4;
 const REC_S = 10;
+/** What a test recording shows, for the file's name. */
+const STATES = [{ id: 'live', name: 'ΜΕ ΡΕΥΜΑ' }, { id: 'dead', name: 'ΧΩΡΙΣ' }, { id: 'switch', name: 'ΑΝΑΒΩ' }] as const;
+/** Finding the sensor: seconds to move the phone to the next place, and to measure there. */
+const MOVE_S = 2;
+const HERE_S = 4;
 
 /** The full screen of the tools: the dial to choose one, and the instrument itself. */
 export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved, say }: {
@@ -36,6 +43,10 @@ export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved
   const shownNow = useRef(shown);
   shownNow.current = shown;
   const [open, setOpen] = useState<'valve' | 'relay' | null>(null);
+  /** Which part of the phone's top edge feels most; null until it was tried. */
+  const [spot, setSpot] = useState<Spot>(() => readSpot(StereoDirection.getSetting('spot')));
+  const [edge, setEdge] = useState<{ spot: Spot; on: boolean }>({ spot, on: true });
+  const [asking, setAsking] = useState(false); // the card about finding it
   const pictures = useAllPictures();
   const tilt = useTilt();
   const g = useRef(makeGauge()).current;
@@ -133,8 +144,15 @@ export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved
 
       <Animated.View style={[s.top, { top }, topStyle]}>
         <Key icon={open ? <Back /> : <Cross />} accessibilityLabel={open ? 'Πίσω' : 'Κλείσιμο'} onPress={open ? leave : onClose} tilt={tilt} width={46} height={46} radius={23} />
-        <Text style={s.topText}>{open ? tool.name : 'ΕΡΓΑΛΕΙΑ'}</Text>
-        <View style={{ width: 46 }} />
+        <View style={{ alignItems: 'center', gap: 3, flex: 1 }}>
+          <Text style={s.topText}>{open ? tool.name : 'ΕΡΓΑΛΕΙΑ'}</Text>
+          {open && <Text style={s.topSmall}>{open === 'valve' ? (spot === null ? '↑ Αυτή η άκρη στο πηνίο' : `↑ ${SPOTS[spot]} στο πηνίο`) : '↑ Αυτή η άκρη προς το πηνίο, 1-2 cm'}</Text>}
+        </View>
+        {open === 'valve' ? (
+          <Key icon={<Touch />} accessibilityLabel="Βρες το σημείο" onPress={() => setAsking(true)} tilt={tilt} width={46} height={46} radius={23} />
+        ) : (
+          <View style={{ width: 46 }} />
+        )}
       </Animated.View>
 
       {/* choosing */}
@@ -150,12 +168,22 @@ export function Tools({ width: W, height: H, start = 1, onLeak, onClose, onSaved
       </Animated.View>
 
       {/* measuring */}
-      {open && <Readings key={open} tool={open} gauge={g} tilt={tilt} top={middle - 44} width={W} height={H} say={say} onSaved={onSaved} />}
+      {open && (
+        <Readings
+          key={open} tool={open} gauge={g} tilt={tilt} top={middle - 44} width={W} height={H} say={say} onSaved={onSaved}
+          spot={spot} onEdge={setEdge} asking={asking} onAsked={() => setAsking(false)}
+          onSpot={(to) => {
+            StereoDirection.setSetting('spot', to === null ? null : String(to));
+            setSpot(to);
+          }}
+        />
+      )}
+      {open && <TouchEdge width={W} spot={open === 'relay' ? null : edge.spot} on={edge.on} />}
     </View>
   );
 }
 
-function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved }: {
+function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved, spot, onEdge, asking, onAsked, onSpot }: {
   tool: 'valve' | 'relay';
   gauge: ReturnType<typeof makeGauge>;
   tilt: ReturnType<typeof useTilt>;
@@ -164,11 +192,22 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
   height: number;
   say: (t: string) => void;
   onSaved: (name: string) => void;
+  spot: Spot;
+  /** What to light on the phone's top edge. */
+  onEdge: (e: { spot: Spot; on: boolean }) => void;
+  asking: boolean;
+  onAsked: () => void;
+  onSpot: (s: Spot) => void;
 }) {
   const judge = useMemo(() => new Judge(tool), [tool]);
   const [v, setV] = useState<MagnetView>(() => judge.add({ ac: 0, dc: 0, limitAc: 0, limitDc: 0, state: 0, switches: 0, last: 0, click: -1, flow: 999, since: 0, zeroing: -1 }));
   const [left, setLeft] = useState(ZERO_S);
   const [rec, setRec] = useState(false);
+  const [ask, setAsk] = useState(false);
+  const [what, setWhat] = useState(0);
+  /** Finding the sensor: the place being tried and the seconds left there. */
+  const [find, setFind] = useState<{ at: 0 | 1 | 2; left: number; moving: boolean } | null>(null);
+  const finding = useRef<{ from: number; best: [number, number, number] } | null>(null);
   const was = useRef<Phase>('lost');
   const liveAt = useRef(0);
   const zeroing = useRef(false);
@@ -179,6 +218,10 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
     shown.value = withDelay(180, withTiming(1, { duration: 420, easing: Easing.out(Easing.cubic) }));
     const sub = StereoDirection.addListener('onMagnet', (e) => {
       last.current = e;
+      if (finding.current) {
+        search(e);
+        return;
+      }
       const n = judge.add(e);
       const before = was.current;
       was.current = n.phase;
@@ -232,6 +275,50 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
     return () => sub.remove();
   }, [g, judge, shown, tool]);
 
+  /** Three places of the top edge, one after the other, on a coil that is on: the strongest is where the sensor sits. */
+  const search = (e: MagnetEvent) => {
+    const q = finding.current!;
+    const t = (Date.now() - q.from) / 1000;
+    const at = Math.floor(t / (MOVE_S + HERE_S));
+    if (e.zeroing !== 0 || at > 2) {
+      finding.current = null;
+      setFind(null);
+      judge.reset();
+      if (e.zeroing !== 0) return;
+      const order = [0, 1, 2].sort((a, b) => q.best[b] - q.best[a]);
+      const [top1, second] = [q.best[order[0]], q.best[order[1]]];
+      if (top1 < 2) say('Δεν βρήκα πεδίο. Είναι σίγουρα αναμμένη;');
+      else if (top1 < 1.25 * second) {
+        onSpot(null);
+        say('Όλη η άκρη πιάνει περίπου το ίδιο');
+      } else {
+        onSpot(order[0] as Spot);
+        say(`Το σημείο: ${SPOTS[order[0]]}, ${Math.round(top1)} μT έναντι ${Math.round(second)}`);
+      }
+      feel(top1 < 2 ? 'stuck' : 'good');
+      return;
+    }
+    const into = t - at * (MOVE_S + HERE_S);
+    const moving = into < MOVE_S;
+    // the wave needs a moment to be measured after the phone came to rest
+    if (into > MOVE_S + 1.2) q.best[at] = Math.max(q.best[at], e.ac);
+    g.level.value = withTiming(moving ? 0 : Math.min(1, e.ac / 60), { duration: 120 });
+    setFind((f) => {
+      const next = { at: at as 0 | 1 | 2, left: Math.max(1, Math.ceil(moving ? MOVE_S - into : MOVE_S + HERE_S - into)), moving };
+      if (f && f.at !== next.at) feel('tick');
+      return f && f.at === next.at && f.left === next.left && f.moving === next.moving ? f : next;
+    });
+  };
+  useEffect(() => () => void (finding.current = null), []);
+
+  // which edge to light: the one being tried, else the known one while the phone still has to be placed
+  const place = v.phase === 'none' || v.phase === 'iron' || v.phase === 'weak' || v.phase === 'far';
+  const litSpot: Spot = find ? find.at : spot;
+  useEffect(() => {
+    onEdge({ spot: litSpot, on: !!find || place });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [litSpot, place, !!find]);
+
   const zero = () => {
     judge.reset();
     zeroing.current = true;
@@ -250,14 +337,14 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
     }, 260);
   };
 
-  const record = async () => {
+  const record = async (kind: string) => {
     if (rec) return;
     setRec(true);
     feel('rec');
     await new Promise((r) => setTimeout(r, 350));
     hush(true);
     try {
-      const name = await StereoDirection.record(tool, REC_S, null);
+      const name = await StereoDirection.record(kind, REC_S, null);
       hush(false);
       feel('rec');
       onSaved(name);
@@ -274,7 +361,7 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
     const two = (n: number) => String(n).padStart(2, '0');
     const head = `${tool === 'valve' ? 'ΜΑΓΝΗΤΙΚΗ' : 'ΡΕΛΕ'} · ${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()} ${two(d.getHours())}:${two(d.getMinutes())}`;
     const lines = [head, v.memo && !v.live ? v.memo : v.title];
-    const signs = [`ΠΕΔΙΟ ${Math.round(v.field)} µT${v.steady ? ' (ΣΤΑΘΕΡΟ)' : ''}`];
+    const signs = [`ΠΕΔΙΟ ${v.word ?? '-'} (${v.small})`];
     if (v.clickDb !== null) signs.push(`ΚΛΙΚ ${Math.round(v.clickDb)} dB`);
     if (v.flowDb !== null) signs.push(`ΡΟΗ ${v.flowDb > 0 ? '+' : '−'}${Math.abs(Math.round(v.flowDb))} dB`);
     lines.push(signs.join(' · '), 'ΕΝΔΕΙΞΗ, ΟΧΙ ΔΟΚΙΜΗ ΤΑΣΗΣ');
@@ -289,7 +376,7 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
   const style = useAnimatedStyle(() => ({ opacity: shown.value, transform: [{ translateY: 22 * (1 - shown.value) }] }));
   const lost = v.phase === 'lost';
   const zeroNow = v.phase === 'zero';
-  const color = v.warn ? ALARM : v.live ? (v.steady ? ICE : AMBER) : CREAM;
+  const wordColor = v.word === 'δυνατό' ? (v.steady ? ICE : AMBER) : v.word === 'αδύναμο' ? CREAM : DIM;
   const small = H < 760;
   const side = 60;
   const gap = 12;
@@ -300,19 +387,28 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
         {lost ? (
           <View style={{ height: small ? 16 : 30 }} />
         ) : (
-          <View style={s.numberRow}>
-            <Text style={[s.number, small && { fontSize: 54, lineHeight: 58 }, { color: v.live || zeroNow ? CREAM : FAINT }]}>
-              {zeroNow ? left : Math.round(v.field)}
-            </Text>
-            <Text style={[s.unit, { color: v.live ? color : FAINT }]}>{zeroNow ? 's' : 'µT'}</Text>
+          <View style={{ alignItems: 'center', height: small ? 58 : 66 }}>
+            {find || zeroNow ? (
+              <Text style={[s.number, small && { fontSize: 50, lineHeight: 54 }]}>{find ? find.left : left}</Text>
+            ) : (
+              <>
+                <Text style={[s.word, small && { fontSize: 32, lineHeight: 38 }]} numberOfLines={1} adjustsFontSizeToFit>
+                  <Text style={{ color: DIM }}>Πεδίο: </Text>
+                  <Text style={{ color: wordColor, fontWeight: '500' }}>{v.word}</Text>
+                </Text>
+                <Text style={s.small}>{v.small}</Text>
+              </>
+            )}
           </View>
         )}
-        <Text style={[s.title, { color: v.warn ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{v.title}</Text>
-        <Text style={[s.text, { minHeight: 42 }]}>{v.memo && v.phase === 'none' ? `Πριν λίγο: ${v.memo.toLowerCase()}. ${v.text}` : v.text}</Text>
+        <Text style={[s.title, { color: v.warn ? ALARM : CREAM }]} numberOfLines={1} adjustsFontSizeToFit>{find ? (find.moving ? `Ακούμπα ${SPOTS[find.at]}` : 'Κράτα το εκεί') : v.title}</Text>
+        <Text style={[s.text, { minHeight: 42 }]}>
+          {find ? 'Το σημείο που φωτίζει, στο ίδιο μέρος του πηνίου κάθε φορά.' : v.memo && v.phase === 'none' ? `Πριν λίγο: ${v.memo.toLowerCase()}. ${v.text}` : v.text}
+        </Text>
       </View>
 
       <View style={s.lamps}>
-        <Lamp label="ΠΕΔΙΟ" value={v.live ? `${Math.round(v.field)} µT` : null} state={v.lamps.field} color={v.steady ? ICE : AMBER} tilt={tilt} />
+        <Lamp label="ΠΕΔΙΟ" value={v.live ? v.word : null} state={v.lamps.field} color={v.steady ? ICE : AMBER} tilt={tilt} />
         <Lamp label="ΚΛΙΚ" value={v.clickDb !== null ? `${Math.round(v.clickDb)} dB` : null} state={v.lamps.click} color="#fff1d6" tilt={tilt} />
         {tool === 'valve' && (
           <Lamp label="ΡΟΗ" value={v.flowDb !== null ? `${v.flowDb >= 0 ? '+' : '−'}${Math.abs(v.flowDb).toFixed(0)} dB` : null} state={v.lamps.flow} color={ICE} tilt={tilt} />
@@ -323,10 +419,75 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
         <View style={{ flexDirection: 'row', gap, justifyContent: 'center' }}>
           <Key label={lost ? 'ΜΗΔΕΝΙΣΜΟΣ' : zeroNow ? 'ΜΕΤΡΑΕΙ' : 'ΞΑΝΑ ΜΗΔΕΝΙΣΜΟΣ'} onPress={zero} tilt={tilt} width={W - 40 - 2 * side - 2 * gap} height={side} look={lost ? 'copper' : 'dark'} led={lost ? undefined : AMBER} lit={zeroNow} disabled={zeroNow || rec} />
           <Key icon={<Aperture />} accessibilityLabel="Φωτογραφία" onPress={photo} tilt={tilt} width={side} height={side} radius={side / 2} disabled={lost || zeroNow} />
-          <Key icon={<Dot color={rec ? '#ff3b2e' : '#8f2a22'} />} accessibilityLabel="Εγγραφή δοκιμής" onPress={record} tilt={tilt} width={side} height={side} radius={side / 2} disabled={lost || zeroNow || rec} />
+          <Key icon={<Dot color={rec ? '#ff3b2e' : '#8f2a22'} />} accessibilityLabel="Εγγραφή δοκιμής" onPress={() => setAsk(true)} tilt={tilt} width={side} height={side} radius={side / 2} disabled={lost || zeroNow || rec} />
         </View>
-        <Text style={s.fine}>{rec ? `Γράφει ${REC_S} δευτερόλεπτα. Σβήσε και άναψέ το τώρα.` : 'Ένδειξη πεδίου, όχι δοκιμή τάσης.'}</Text>
+        <View style={{ gap: 2 }}>
+          {rec ? (
+            <Text style={s.warn}>{`Γράφει ${REC_S} δευτερόλεπτα. ${what === 2 ? 'Άναψε και σβήσε το τώρα.' : 'Κράτα το ακίνητο.'}`}</Text>
+          ) : (
+            <>
+              {tool === 'relay' && <Text style={[s.warn, { color: '#ff7a5c' }]}>⚠ Έχει 230 V. Πλησίασε, μην ακουμπάς.</Text>}
+              <Text style={s.warn}>Ένδειξη πεδίου, όχι δοκιμή τάσης.</Text>
+            </>
+          )}
+        </View>
       </View>
+
+      {(ask || asking) && (
+        <View style={{ position: 'absolute', left: -20, right: -20, top: -top, bottom: -(small ? 16 : 36), justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.55)' }}>
+          <Card style={{ marginHorizontal: 16, marginBottom: small ? 14 : 30 }}>
+            {asking ? (
+              <>
+                <CardTitle>Ποιο σημείο του κινητού πιάνει;</CardTitle>
+                <CardText>Δεν ξέρω πού έχει τον αισθητήρα το δικό σου iPhone. Θα το βρούμε μία φορά, με μια μαγνητική που έχει ρεύμα.</CardText>
+                <CardText>Θα φωτίσουν τρία σημεία της πάνω άκρης, 6 δευτερόλεπτα το καθένα. Ακούμπα το φωτισμένο στο ίδιο μέρος του πηνίου, μόνο στο πλαστικό.</CardText>
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <Key
+                    label="ΞΕΚΙΝΑ" tilt={tilt} width={(W - 72 - 10) * 0.62} height={54} look="copper"
+                    onPress={() => {
+                      onAsked();
+                      if (lost || zeroNow) {
+                        say('Πρώτα Μηδενισμός');
+                        return;
+                      }
+                      finding.current = { from: Date.now(), best: [0, 0, 0] };
+                      setFind({ at: 0, left: MOVE_S, moving: true });
+                    }}
+                  />
+                  <Key label="ΑΚΥΡΟ" onPress={onAsked} tilt={tilt} width={(W - 72 - 10) * 0.38} height={54} />
+                </View>
+              </>
+            ) : (
+              <>
+                <CardTitle>Τι γράφουμε;</CardTitle>
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  {STATES.map((o, i) => (
+                    <Key key={o.id} label={o.name} onPress={() => setWhat(i)} tilt={tilt} width={((W - 72 - 20) * [0.42, 0.29, 0.29][i])} height={50} led={AMBER} lit={what === i} />
+                  ))}
+                </View>
+                <CardText>
+                  {what === 0
+                    ? 'Το πηνίο έχει ρεύμα όλη την ώρα. Κράτα το κινητό ακίνητο στη θέση του.'
+                    : what === 1
+                      ? 'Το ίδιο πηνίο χωρίς ρεύμα, με το κινητό στην ίδια ακριβώς θέση.'
+                      : 'Άναψε και σβήσε το μία φορά μέσα στα 10 δευτερόλεπτα, με το κινητό ακίνητο.'}
+                </CardText>
+                {tool === 'relay' && <CardText strong>Έχει 230 V: πλησίασε, μην ακουμπάς.</CardText>}
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <Key
+                    label="ΕΓΓΡΑΦΗ" tilt={tilt} width={(W - 72 - 10) * 0.62} height={54} look="copper"
+                    onPress={() => {
+                      setAsk(false);
+                      record(`${tool}-${STATES[what].id}${tool === 'valve' && spot !== null ? `-${['left', 'middle', 'right'][spot]}` : ''}`);
+                    }}
+                  />
+                  <Key label="ΑΚΥΡΟ" onPress={() => setAsk(false)} tilt={tilt} width={(W - 72 - 10) * 0.38} height={54} />
+                </View>
+              </>
+            )}
+          </Card>
+        </View>
+      )}
     </Animated.View>
   );
 }
@@ -334,15 +495,16 @@ function Readings({ tool, gauge: g, tilt, top, width: W, height: H, say, onSaved
 const s = StyleSheet.create({
   black: { backgroundColor: '#000' },
   top: { position: 'absolute', left: 20, right: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  topSmall: { fontFamily: FONT, fontSize: 12.5, fontWeight: '500', color: '#ffb871' },
   topText: { fontFamily: FONT, fontSize: 13, fontWeight: '600', letterSpacing: 3.2, color: DIM },
   words: { position: 'absolute', left: 30, right: 30, alignItems: 'center', gap: 6 },
   toolName: { fontFamily: FONT, fontSize: 32, fontWeight: '300', letterSpacing: 0.2, color: CREAM },
   text: { fontFamily: FONT, fontSize: 15, lineHeight: 21, color: DIM, textAlign: 'center' },
   readings: { position: 'absolute', left: 20, right: 20, justifyContent: 'space-between' },
-  numberRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
-  number: { fontFamily: FONT, fontSize: 68, lineHeight: 72, fontWeight: '200', letterSpacing: -2, fontVariant: ['tabular-nums'] },
-  unit: { fontFamily: FONT, fontSize: 19, fontWeight: '400' },
+  number: { fontFamily: FONT, fontSize: 60, lineHeight: 64, fontWeight: '200', letterSpacing: -2, fontVariant: ['tabular-nums'], color: CREAM },
+  word: { fontFamily: FONT, fontSize: 38, lineHeight: 44, fontWeight: '300', letterSpacing: -0.4 },
+  small: { fontFamily: FONT, fontSize: 14, lineHeight: 18, color: DIM, fontVariant: ['tabular-nums'] },
   title: { fontFamily: FONT, fontSize: 23, fontWeight: '600', letterSpacing: 0.1, marginTop: 2, marginBottom: 5 },
   lamps: { flexDirection: 'row', justifyContent: 'space-around', paddingHorizontal: 6, marginBottom: 6 },
-  fine: { fontFamily: FONT, fontSize: 12, color: FAINT, textAlign: 'center' },
+  warn: { fontFamily: FONT, fontSize: 15.5, lineHeight: 20, fontWeight: '600', color: '#ffd9a6', textAlign: 'center' },
 });

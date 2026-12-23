@@ -115,6 +115,16 @@ export function Dot({ color, size = 15 }: { color: string; size?: number }) {
     </View>
   );
 }
+/** A point on an edge: where to touch. */
+export function Touch({ color = CREAM }: { color?: string }) {
+  return (
+    <View style={{ width: 20, height: 20, alignItems: 'center' }}>
+      <View style={{ width: 20, height: 2.2, borderRadius: 1, backgroundColor: color }} />
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#ffa64a', marginTop: 2.5 }} />
+      <View style={{ width: 2, height: 7, borderRadius: 1, backgroundColor: color, marginTop: 2 }} />
+    </View>
+  );
+}
 /** Three rising bars, `on` of them lit. */
 export function Bars({ on }: { on: number }) {
   return (

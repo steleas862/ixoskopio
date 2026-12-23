@@ -6,11 +6,11 @@ const require = createRequire(import.meta.url);
 const bin = require.resolve('canvaskit-wasm/bin/full/canvaskit.js').replace('canvaskit.js', '');
 const CK = await require('canvaskit-wasm/bin/full/canvaskit.js')({ locateFile: (f) => bin + f });
 const { INSTRUMENT, LENS, GLASS } = await import('../instruments/shader.ts');
-const { KEY, LAMP, DIAL } = await import('../instruments/surfaces.ts');
+const { KEY, LAMP, DIAL, EDGE } = await import('../instruments/surfaces.ts');
 const { ORB: orb } = await import('../instruments/orb.ts');
 const ORB = orb(GLASS);
-const senders = { INSTRUMENT: 'Instrument.tsx', LENS: 'Leak.tsx', KEY: 'Key.tsx', LAMP: 'Lamp.tsx', DIAL: 'Dial.tsx', ORB: 'Orb.tsx' };
-for (const [name, code] of Object.entries({ INSTRUMENT, LENS, KEY, LAMP, DIAL, ORB })) {
+const senders = { INSTRUMENT: 'Instrument.tsx', LENS: 'Leak.tsx', KEY: 'Key.tsx', LAMP: 'Lamp.tsx', DIAL: 'Dial.tsx', EDGE: 'TouchEdge.tsx', ORB: 'Orb.tsx' };
+for (const [name, code] of Object.entries({ INSTRUMENT, LENS, KEY, LAMP, DIAL, EDGE, ORB })) {
   let why = '';
   const e = CK.RuntimeEffect.Make(code, (m) => (why = m));
   assert.ok(e, `${name}: ${why}`);

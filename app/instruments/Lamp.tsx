@@ -30,7 +30,7 @@ export function Lamp({ label, value, state, color, tilt }: { label: string; valu
       </Canvas>
       <View style={{ marginLeft: 8 }}>
         <Text style={[s.label, { color: state === 0 ? FAINT : state === 3 ? ALARM : CREAM }]}>{label}</Text>
-        <Text style={s.value}>{state === 2 ? 'ακούω' : state === 3 && !value ? 'όχι' : value ?? '–'}</Text>
+        <Text style={s.value}>{state === 2 && !value ? 'ακούω' : state === 3 && !value ? 'όχι' : value ?? '–'}</Text>
       </View>
     </View>
   );

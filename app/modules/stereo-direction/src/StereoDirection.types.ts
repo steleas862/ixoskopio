@@ -112,14 +112,14 @@ export type MagnetEvent = {
   dc: number;
   limitAc: number;
   limitDc: number;
-  /** 0 = no field here, 1 = AC coil live, 2 = steady field (DC coil, or a magnet or iron). */
-  state: 0 | 1 | 2;
+  /** 0 = no field here, 1 = AC, 2 = steady field nobody saw switch (iron, a magnet, perhaps a DC coil), 3 = steady field that came with a switch. */
+  state: 0 | 1 | 2 | 3;
   /** Times the field was seen to switch with the phone at rest; the last one: +1 on, −1 off, 0 none. */
   switches: number;
   last: -1 | 0 | 1;
-  /** Click at that moment, dB over the noise (−1 = not judged yet). */
+  /** Click at that moment, dB over the noise (−1 = not judged yet, −2 = the microphone delivered nothing). */
   click: number;
-  /** Sound level after it against before, dB (999 = not judged yet). */
+  /** Sound level after it against before, dB (999 = not judged yet, 998 = the microphone delivered nothing). */
   flow: number;
   /** Seconds since it. */
   since: number;

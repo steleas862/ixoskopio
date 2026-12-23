@@ -152,3 +152,21 @@ half4 main(float2 xy) {
   float a = max(on * uWake, clamp(max(o.r, max(o.g, o.b)) * 1.4, 0.0, 1.0));
   return half4(half3(clamp(o, 0.0, 1.0)), 1.0);
 }`;
+
+/** The top edge of the phone lit up: this side goes to the coil. */
+export const EDGE = STUDIO + `
+uniform float2 uSize; uniform float uCorner; uniform float uFrom; uniform float uTo; uniform float uOn; uniform float uTime;
+half4 main(float2 xy) {
+  // distance to the outline of the screen, rounded at the corners
+  float2 c = float2(clamp(xy.x, uCorner, uSize.x - uCorner), uCorner);
+  float d = xy.y > uCorner ? min(xy.x, uSize.x - xy.x) : (xy.x > uCorner && xy.x < uSize.x - uCorner ? xy.y : uCorner - length(xy - c));
+  float side = smoothstep(uFrom - 26.0, uFrom + 26.0, xy.x) * smoothstep(uTo + 26.0, uTo - 26.0, xy.x) * smoothstep(uSize.y, uSize.y * 0.45, xy.y);
+  float beat = 0.72 + 0.28 * sin(uTime * 3.4);
+  float line = exp(-sq((d - 3.4) / 1.5)), glow = exp(-max(d - 3.0, 0.0) / 9.0), far = exp(-max(d, 0.0) / 30.0);
+  // the light runs outwards, towards the coil
+  float run = 0.6 + 0.4 * sin(d * 0.30 + uTime * 5.0);
+  float3 col = float3(1.0, 0.42, 0.09) * (line * 2.4 + glow * 0.95 * run + far * 0.22) + float3(1.0, 0.80, 0.55) * line * 0.9;
+  col *= side * uOn * beat;
+  float a = clamp(max(col.r, max(col.g, col.b)) * 1.3, 0.0, 1.0);
+  return half4(half3(clamp(finish(col, xy) * a, 0.0, 1.0)), half(a));
+}`;

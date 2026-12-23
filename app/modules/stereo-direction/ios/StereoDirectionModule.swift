@@ -457,7 +457,7 @@ public class StereoDirectionModule: Module {
     if rateFrom.t == 0 { rateFrom = (t, 0) }
     if t - rateFrom.t > 2 {
       let fs = Double(rateFrom.n) / (t - rateFrom.t), seen = ix_magnet_alias(fs)
-      if (seen < 8 || fs / 2 - seen < 0.15) && rateTry < magnetIntervals.count - 1 {
+      if (seen < 8 || fs / 2 - seen < 0.05) && rateTry < magnetIntervals.count - 1 {
         rateTry += 1
         sensors.magnetometerUpdateInterval = magnetIntervals[rateTry]
       }
